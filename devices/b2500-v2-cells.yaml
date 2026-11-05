@@ -4,7 +4,7 @@
 #
 # Use as a package on a hame_device hub you define yourself:
 #   packages:
-#     b2500_cells: !include {file: devices/b2500-v2-cells.yaml, vars: {device: battery}}
+#     b2500_cells: !include {file: ../devices/b2500-v2-cells.yaml, vars: {device: battery}}
 
 hame_device:
   - id: !extend ${device}

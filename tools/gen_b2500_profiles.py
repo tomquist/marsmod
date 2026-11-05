@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the B2500 v2 device profiles in examples/fc41d/devices/.
+"""Generate the B2500 v2 device profiles in devices/.
 
 The profiles are plain ESPHome YAML packages for the hame_device component;
 this script only exists because the schedule (time periods) needs one command
@@ -13,7 +13,7 @@ src/device/b2500V2.ts), which is the reference for the protocol.
 
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[1] / "examples" / "fc41d" / "devices"
+OUT = Path(__file__).resolve().parents[1] / "devices"
 
 HEADER = """\
 # {title}
@@ -22,7 +22,7 @@ HEADER = """\
 #
 # Use as a package on a hame_device hub you define yourself:
 #   packages:
-#     {pkg}: !include {{file: devices/{file}, vars: {{device: battery}}}}
+#     {pkg}: !include {{file: ../devices/{file}, vars: {{device: battery}}}}
 """
 
 

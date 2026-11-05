@@ -2,7 +2,7 @@
 
 // Local stand-in for the Hame (hamedata.com) HTTP endpoints, used when cloud
 // forwarding is off. Answers what Marsrelay (github.com/tomquist/marsrelay)
-// and the hm2500 firmware emulator's offline cloud answer: the battery needs
+// and marsemu's offline cloud answer: the battery needs
 // some of these to work properly. Without the clock reply's trailing fields a
 // B2500 rejects the date and keeps asking; getDeviceFire carries its output
 // limits. Platform independent and host-tested.

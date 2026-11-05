@@ -3,8 +3,8 @@
 # Recreates the GATT service the B2500 exposes through its FC41D module
 # (FF00 with ff01/ff02/ff06), advertises like a battery, and echoes every
 # write on ff01 back as a notification on ff02, while Wi-Fi, the native API
-# and the web server run. Exit criterion (doc/esphome-fc41d-plan.md, Phase 2a
-# in the hm2500 research repo): a stable BLE link under Wi-Fi load for 24 h
+# and the web server run. Exit criterion (docs/design.md, Phase 2a): a stable
+# BLE link under Wi-Fi load for 24 h
 # with at least ~30 KB of free heap.
 #
 # Flash (TE-B: J201 = main UART, SW301 = reset; start ltchiptool first, then
@@ -30,7 +30,7 @@ bk72xx:
 external_components:
   - source:
       type: local
-      path: ../../components
+      path: ../components
     components: [bk72xx_ble_server]
 
 logger:

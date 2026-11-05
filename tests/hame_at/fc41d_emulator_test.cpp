@@ -1,8 +1,8 @@
 // Fc41dEmulator driven through a B2500-style session. Command lines are the
 // format strings from the HMA-1 V255 / HMB-1 V144 / HMJ-2 V118 MCU images with
-// values filled in. Formats and timing follow the hm2500 firmware emulator
-// (branch claude/clever-fermi-m8nfb5), which runs those images against a
-// module model; nothing here is confirmed by a capture of a stock module yet.
+// values filled in. Formats and timing follow marsemu, which runs those images
+// against a module model, and captures from a stock module (docs/design.md
+// §4.1).
 
 #include "fc41d_emulator.h"
 #include "test_util.h"

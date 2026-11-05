@@ -6,7 +6,7 @@
 // status messages ("key=value,..."), keeps the latest value of every key,
 // hands each message to its entities and sends commands built from templates
 // ("cd=4,md={value}", "cd=20,md=0,a1={a1},...,v1={value}"). Which keys mean
-// what lives in YAML (examples/fc41d/devices/*.yaml), so a new device family
+// what lives in YAML (devices/*.yaml), so a new device family
 // is a new YAML package, not new C++.
 //
 // Transport-agnostic: feed() and set_sender() connect it to anything. With

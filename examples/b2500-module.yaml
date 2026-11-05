@@ -11,9 +11,9 @@
 #     what the module answers itself (Marsrelay-style),
 #   - every status message the battery publishes fires on_mcu_publish.
 #
-# Status: untested on a real battery. Formats and timing follow the hm2500
-# firmware emulator (the real MCU images run against a module model) until
-# UART captures from a stock module confirm them.
+# Status: untested in a real battery. Tested against the real B2500 MCU
+# firmware run in marsemu (github.com/tomquist/marsemu) and captures from a
+# stock module (docs/design.md).
 #
 # Before flashing a battery's module, back it up and copy its BLE MAC into
 # `ble_mac` (the battery derives its device id from it):
@@ -43,7 +43,7 @@ bk72xx:
 external_components:
   - source:
       type: local
-      path: ../../components
+      path: ../components
     components: [bk72xx_ble_server, hame_at, hame_device]
 
 logger:
@@ -137,10 +137,10 @@ hame_device:
     hame_at_id: module
 
 packages:
-  b2500: !include {file: devices/b2500-v2.yaml, vars: {device: battery}}
+  b2500: !include {file: ../devices/b2500-v2.yaml, vars: {device: battery}}
   # Optional add-ons (one more request each per minute):
-  # b2500_electrical: !include {file: devices/b2500-v2-electrical.yaml, vars: {device: battery}}
-  # b2500_cells: !include {file: devices/b2500-v2-cells.yaml, vars: {device: battery}}
+  # b2500_electrical: !include {file: ../devices/b2500-v2-electrical.yaml, vars: {device: battery}}
+  # b2500_cells: !include {file: ../devices/b2500-v2-cells.yaml, vars: {device: battery}}
 
 switch:
   - platform: hame_at

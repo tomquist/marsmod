@@ -3,7 +3,7 @@
 The hub parses the device's status messages and sends commands; what each key
 means is configured with the entity platforms of this component (sensor,
 binary_sensor, text_sensor, number, select, switch, button). Device profiles
-in examples/fc41d/devices/ bundle those as YAML packages per device family.
+in devices/ bundle those as YAML packages per device family.
 """
 
 from esphome import automation

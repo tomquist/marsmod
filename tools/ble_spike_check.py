@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check examples/fc41d/ble-spike.yaml over Bluetooth from this computer.
+"""Check examples/ble-spike.yaml over Bluetooth from this computer.
 
 The spike firmware echoes every write on ff01 as a notification on ff02. This
 script plays the phone: it connects, lists the service, subscribes to ff02,

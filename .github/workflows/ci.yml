@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The emulator, the cloud link and the message parser, built with g++ on
+  # the host; the codegen helpers with ESPHome installed.
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install esphome pytest
+
+      - name: Run tests
+        run: pytest -q tests
+
+  # Firmware for the FC41D (BK7231N).
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        example:
+          - b2500-module
+          - ble-spike
+      fail-fast: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Write placeholder Wi-Fi secrets
+        run: |
+          printf 'wifi_ssid: "ci"\nwifi_password: "ci-password"\n' > examples/secrets.yaml
+
+      - name: Build firmware
+        uses: esphome/build-action@ae5408cdbc4f70692bf8e345c4982bca05a93667 # v8.1.0
+        with:
+          yaml-file: examples/${{ matrix.example }}.yaml
+          version: latest

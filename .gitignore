@@ -1,0 +1,20 @@
+# ESPHome builds and local Wi-Fi credentials
+.esphome/
+examples/secrets.yaml
+secrets.yaml
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Bench captures and logs (may hold credentials, device IDs, dumps)
+*.log
+*.jsonl
+*.bin
+*.rbl
+
+.idea/
+.vscode/
+.DS_Store

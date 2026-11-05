@@ -4,7 +4,7 @@
 On the Quectel FC41D-TE-B eval kit, J201 is the module's main UART, the one the
 battery MCU drives. Connect it to a PC and run this script on that port: it
 sends the AT commands the B2500 MCU sends (from the HMA/HMB MCU images, see
-doc/esphome-fc41d-plan.md in the hm2500 research repo), answers status polls
+docs/design.md), answers status polls
 like the battery, and echoes BLE writes back as notifications. ESPHome's logs
 stay on J202.
 
