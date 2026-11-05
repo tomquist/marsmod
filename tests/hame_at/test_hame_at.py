@@ -26,6 +26,7 @@ def test_hame_at(source: Path, tmp_path: Path):
             "-Wall",
             "-Wextra",
             "-Werror",
+            "-pthread",
             f"-I{COMPONENT_DIR}",
             "-o",
             str(binary),

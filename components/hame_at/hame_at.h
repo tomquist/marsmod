@@ -38,6 +38,7 @@
 #include "fc41d_emulator.h"
 #include "hame_cloud.h"
 #include "net_worker.h"
+#include "rx_ring.h"
 
 namespace esphome::hame_at {
 
@@ -134,9 +135,14 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void service_sockets_();
   void publish_cloud_status_();
 #ifdef USE_BK72XX
-  void kick_uart_fifo_(uint32_t now);
-  uint32_t fifo_pending_since_{0};
-  uint32_t fifo_kicks_{0};
+ public:
+  /// The MCU's bursts are at most a few hundred bytes, and loop() drains
+  /// every few ms; 2 KB leaves room for a stalled loop.
+  using McuRxRing = RxRing<2048>;
+
+ protected:
+  McuRxRing rx_ring_;
+  uint32_t rx_dropped_{0};
 #endif
 
   Fc41dEmulator emulator_{this};

@@ -138,7 +138,10 @@ first, as the proof of concept; the rest is Phase 6.
   - `rippleon_charger` speaks the charger's app protocol over that virtual BLE
     pipe and exposes entities.
 - Build flag `-DLT_SERIAL_BUFFER_SIZE=8192`, because `uart.rx_buffer_size` is
-  ignored on bk72xx; the default is 256.
+  ignored on bk72xx; the default is 256. (marsmod receives the MCU's UART
+  into its own buffer instead: LibreTiny's serial buffer loses count under
+  load, see `components/hame_at/rx_ring.h`. That may also explain the
+  "dropped" bytes below.)
   - Their `PLAN.md` also reports the BK RX FIFO **dropping 16–32 leading bytes
     of long AT lines under load**.
   - Logging big bodies at 115200 overflowed the UART.
