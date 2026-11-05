@@ -23,6 +23,7 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 
+#include "byte_pattern.h"
 #include "kv_message.h"
 
 #ifdef USE_HAME_AT
@@ -69,6 +70,18 @@ class HameDevice : public Component {
     this->add_message(name, rule, poll, interval_ms);
   }
   void set_poll_after_command(uint32_t ms) { this->poll_after_command_ms_ = ms; }
+  /// Poll again `ms` after a phone wrote to the device over BLE (the app's
+  /// changes are answered over BLE only, so the status would be stale until
+  /// the next poll), unless the write matches a pattern from
+  /// add_ble_query(). 0: off.
+  void set_ble_refresh(uint32_t ms) { this->ble_refresh_ms_ = ms; }
+  /// A BLE write that only reads (the app's status queries): a write
+  /// matches if it starts with the pattern (see BytePattern).
+  void add_ble_query(uint64_t bytes, uint64_t mask, uint8_t len) {
+    this->ble_queries_.push_back({bytes, mask, len});
+  }
+  /// A BLE write from the phone (hame_at calls this; other transports can).
+  void on_ble_write(const std::vector<uint8_t> &data);
   /// Remember the latest value of `key` (for command templates and get()).
   /// Only these are kept, to save RAM; codegen adds every {key} of the
   /// configured commands. Literals, kept in flash.
@@ -137,6 +150,11 @@ class HameDevice : public Component {
   uint32_t poll_after_command_ms_{1500};
   uint32_t next_send_ms_{0};
   uint32_t messages_{0};
+  std::vector<BytePattern> ble_queries_;
+  uint32_t ble_refresh_ms_{0};
+  uint32_t ble_refresh_at_{0};
+  bool ble_refresh_pending_{false};
+
   bool kept_(const std::string &key) const {
     if (this->keep_all_keys_)
       return true;

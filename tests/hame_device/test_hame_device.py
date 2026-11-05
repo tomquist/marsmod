@@ -38,3 +38,19 @@ def test_template_keys():
     assert keys("cd=1") == []
     assert keys("{{lit}} {x}{x} [[y]] {z|a|b}") == ["x", "z"]
     assert keys("{open") == []
+
+
+def test_ble_pattern():
+    """ble_refresh's ignore patterns: hex bytes, '..' for any byte."""
+    cv = pytest.importorskip("esphome.config_validation")
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hame_device_init", COMPONENT_DIR / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.ble_pattern("73..2303") == (0x03230073, 0xFFFF00FF, 4)
+    assert mod.ble_pattern("73 .. 23:0F") == (0x0F230073, 0xFFFF00FF, 4)
+    assert mod.ble_pattern("0102030405060708") == (0x0807060504030201, 0xFFFFFFFFFFFFFFFF, 8)
+    for bad in ["", "7", "73.", "zz", "73x.", "010203040506070809"]:
+        with pytest.raises(cv.Invalid):
+            mod.ble_pattern(bad)

@@ -173,6 +173,20 @@ To save RAM the hub remembers only the keys that command templates read. A
 command built in a lambda, or a lambda that calls `get()`, needs its keys
 listed in `keep_keys:` (or `keep_all_keys: true`).
 
+Changes made in the app over Bluetooth reach the device without an MQTT
+message, so the entities would stay stale until the next poll. With
+`ble_refresh:` the hub polls once the phone's writes have settled. Writes
+that only read are listed under `ignore:` as byte prefixes, `..` for any
+byte. The B2500 profile sets this up:
+
+```yaml
+hame_device:
+  - id: !extend ${device}
+    ble_refresh:
+      delay: 2s                          # after the last write
+      ignore: ["73..2303", "73..2304"]   # the app's status queries
+```
+
 ## Cloud access
 
 The battery's traffic to the Hame cloud can be passed through or answered on

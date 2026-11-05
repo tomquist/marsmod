@@ -21,8 +21,21 @@ void HameDevice::set_hame_at(hame_at::HameAtComponent *at) {
   };
   if (this->topic_filter_.empty())
     this->topic_filter_ = "/device/";  // the MCU's status topic: <prefix>/<type>/device/<id>/ctrl
+  at->add_on_ble_write_callback([this](uint16_t, const std::vector<uint8_t> &data) { this->on_ble_write(data); });
 }
 #endif
+
+void HameDevice::on_ble_write(const std::vector<uint8_t> &data) {
+  if (this->ble_refresh_ms_ == 0)
+    return;
+  for (const auto &q : this->ble_queries_) {
+    if (q.matches(data))
+      return;  // a query: nothing changed
+  }
+  // A change, or something unknown: poll once the writes have settled.
+  this->ble_refresh_at_ = millis() + this->ble_refresh_ms_;
+  this->ble_refresh_pending_ = true;
+}
 
 HameDevice::MessageType *HameDevice::type_(const std::string &name) {
   if (this->types_.empty())
@@ -52,6 +65,11 @@ void HameDevice::setup() {
 
 void HameDevice::loop() {
   const uint32_t now = millis();
+  if (this->ble_refresh_pending_ && static_cast<int32_t>(now - this->ble_refresh_at_) >= 0) {
+    this->ble_refresh_pending_ = false;
+    ESP_LOGD(TAG, "Changed over BLE: polling");
+    this->poll();
+  }
   if (static_cast<int32_t>(now - this->next_send_ms_) < 0)
     return;
   if (this->awaiting_ != nullptr) {

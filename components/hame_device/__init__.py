@@ -31,6 +31,9 @@ CONF_ON_MESSAGE = "on_message"
 CONF_ON_COMMAND = "on_command"
 CONF_KEEP_KEYS = "keep_keys"
 CONF_KEEP_ALL_KEYS = "keep_all_keys"
+CONF_BLE_REFRESH = "ble_refresh"
+CONF_DELAY = "delay"
+CONF_IGNORE = "ignore"
 
 hame_device_ns = cg.esphome_ns.namespace("hame_device")
 HameDevice = hame_device_ns.class_("HameDevice", cg.Component)
@@ -49,6 +52,34 @@ MESSAGE_SCHEMA = cv.Schema(
         # Requested with this command (none: the device sends it by itself).
         cv.Optional(CONF_POLL): cv.string_strict,
         cv.Optional(CONF_INTERVAL, default="60s"): cv.positive_time_period_milliseconds,
+    }
+)
+
+
+def ble_pattern(value):
+    """Up to 8 hex bytes, '..' for any byte: "73..2303" -> (bytes, mask, len),
+    byte i in bits 8i..8i+7 (BytePattern)."""
+    text = cv.string_strict(value).replace(" ", "").replace(":", "").lower()
+    if not text or len(text) % 2 or len(text) > 16:
+        raise cv.Invalid(f"'{value}': 1 to 8 hex bytes, two characters each ('..' for any byte)")
+    data = mask = 0
+    for i in range(0, len(text), 2):
+        pair = text[i : i + 2]
+        if pair == "..":
+            continue
+        try:
+            data |= int(pair, 16) << (4 * i)
+        except ValueError as e:
+            raise cv.Invalid(f"'{value}': '{pair}' is not a hex byte") from e
+        mask |= 0xFF << (4 * i)
+    return data, mask, len(text) // 2
+
+
+BLE_REFRESH_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_DELAY, default="2s"): cv.positive_time_period_milliseconds,
+        # Writes that only read; anything else from the phone is a change.
+        cv.Optional(CONF_IGNORE, default=[]): cv.ensure_list(ble_pattern),
     }
 )
 
@@ -76,6 +107,10 @@ CONFIG_SCHEMA = cv.Schema(
         # more for lambdas (get(), commands built at runtime), or keep all.
         cv.Optional(CONF_KEEP_KEYS, default=[]): cv.ensure_list(cv.string_strict),
         cv.Optional(CONF_KEEP_ALL_KEYS, default=False): cv.boolean,
+        # Poll again after the app changed something over Bluetooth: the
+        # device answers it over BLE only, so the status would stay stale
+        # until the next poll.
+        cv.Optional(CONF_BLE_REFRESH): BLE_REFRESH_SCHEMA,
         # Every status message (`payload`), and every command sent.
         cv.Optional(CONF_ON_MESSAGE): automation.validate_automation({}),
         cv.Optional(CONF_ON_COMMAND): automation.validate_automation({}),
@@ -155,6 +190,11 @@ async def to_code(config):
             )
         )
     cg.add(var.set_poll_after_command(config[CONF_POLL_AFTER_COMMAND]))
+    if CONF_BLE_REFRESH in config:
+        refresh = config[CONF_BLE_REFRESH]
+        cg.add(var.set_ble_refresh(refresh[CONF_DELAY]))
+        for data, mask, length in refresh[CONF_IGNORE]:
+            cg.add(var.add_ble_query(cg.RawExpression(f"{data:#x}ULL"), cg.RawExpression(f"{mask:#x}ULL"), length))
     if config[CONF_KEEP_ALL_KEYS]:
         cg.add(var.set_keep_all_keys(True))
     await keep_template_keys(config[CONF_ID], *("{" + k + "}" for k in config[CONF_KEEP_KEYS]))

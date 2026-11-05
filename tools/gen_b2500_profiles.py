@@ -243,6 +243,12 @@ def main():
 
 hame_device:
   - id: !extend ${device}
+    # The app's changes over Bluetooth are answered over Bluetooth only: poll
+    # 2 s after one. Ignored: the app's queries (runtime, device, Wi-Fi state
+    # and info, cells, timers, module info) and the clock it sets on connect.
+    ble_refresh:
+      delay: 2s
+      ignore: ["73..2303", "73..2304", "73..2308", "73..2309", "73..230f", "73..2313", "73..2314", "73..2323"]
     messages:
       - name: runtime
         required_keys: [pe, kn, do, p1, p2, w1, w2, vv, o1, o2, g1, g2]

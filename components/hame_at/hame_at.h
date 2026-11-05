@@ -78,6 +78,10 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_t uuid = 0xFF01);
 
   Trigger<std::string, std::string> *get_mcu_publish_trigger() { return &this->on_mcu_publish_; }
+  /// What a phone writes to the MCU over BLE (the app's commands).
+  void add_on_ble_write_callback(std::function<void(uint16_t, const std::vector<uint8_t> &)> &&cb) {
+    this->phone_write_callbacks_.add(std::move(cb));
+  }
   /// C++ consumers (e.g. hame_device) of the MCU's MQTT publishes.
   void add_on_mcu_publish_callback(std::function<void(const std::string &, const std::string &)> &&cb) {
     this->publish_callbacks_.add(std::move(cb));
@@ -176,6 +180,7 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   Trigger<std::string, std::string> on_mcu_publish_;
   Trigger<std::vector<uint8_t>> on_ble_notify_;
   CallbackManager<void(uint16_t, const std::vector<uint8_t> &)> notify_callbacks_;
+  CallbackManager<void(uint16_t, const std::vector<uint8_t> &)> phone_write_callbacks_;
   CallbackManager<void(const std::string &, const std::string &)> publish_callbacks_;
 };
 

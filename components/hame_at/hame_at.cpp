@@ -98,7 +98,10 @@ void HameAtComponent::setup() {
     for (uint16_t uuid : {0xFF01, 0xFF02, 0xFF06}) {
       auto *chr = this->ble_->get_characteristic(uuid);
       if (chr != nullptr)
-        chr->add_on_write_callback([this, uuid](const std::vector<uint8_t> &v) { this->emulator_.ble_write(uuid, v); });
+        chr->add_on_write_callback([this, uuid](const std::vector<uint8_t> &v) {
+          this->emulator_.ble_write(uuid, v);
+          this->phone_write_callbacks_.call(uuid, v);
+        });
     }
     this->ble_->add_on_connection_callback([this](bool connected) { this->emulator_.ble_connected(connected); });
     this->ble_->add_on_mtu_callback([this](uint16_t mtu) { this->emulator_.ble_mtu(mtu); });
