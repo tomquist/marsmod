@@ -82,7 +82,7 @@ The rest of the example config sets up the board (`bk72xx`,
 | `cloud` | `true` | Cloud access master switch (also a switch in Home Assistant). |
 | `cloud_access` | see below | Per kind of traffic: passed through or answered locally. |
 | `allow_mcu_ota` | `false` | Let the battery download its own firmware updates. |
-| `fast_tls` | `true` | Builds mbedTLS's bignum code in ARM mode: TLS handshakes about twice as fast, for about 3 KB of flash. |
+| `fast_tls` | `true` | Builds mbedTLS's bignum code in ARM mode: TLS handshakes about twice as fast (5.7 s instead of 11 s to Hame's AWS endpoint), for about 3 KB of flash. |
 | `time_id`, `ble_server_id` | | The clock for local time answers, and the BLE server for the app. |
 | `on_mcu_publish`, `on_ble_notify` | | Triggers: everything the MCU publishes over MQTT, and every BLE notification it sends. |
 
@@ -282,7 +282,7 @@ Not yet. The open steps:
   - `captive_portal:` saves 36 KB, with the web server it pulls in. Without
     it, the fallback access point still takes OTA updates from ESPHome.
   - `fast_tls: false` on `hame_at` saves 3 KB. TLS handshakes then take
-    about twice as long, about 11 s to Hame's AWS endpoint.
+    about twice as long: 11 s instead of 5.7 s to Hame's AWS endpoint.
 - **RAM.** On the eval kit about 50 KB of heap stay free with BLE and the API.
   With the battery's cloud session open over TLS it's about 33 KB, falling to
   13–16 KB during the handshake.
@@ -298,8 +298,9 @@ Not yet. The open steps:
   chains such as Let's Encrypt's ISRG Root X1 (RSA 4096).
   - **Tested** against broker.emqx.io:8883 and, with the HMA V232 firmware's
     client certificate, against Hame's AWS endpoint.
-  - **With a client certificate** the handshake needs about 30 KB of heap,
-    and took 11 s before `fast_tls`, nearly all of it the RSA signature.
+  - **With a client certificate** the handshake needs about 30 KB of heap
+    and takes 5.7 s, nearly all of it the RSA signature (11 s without
+    `fast_tls`).
 - **Battery firmware updates** are blocked unless `allow_mcu_ota: true`.
 - **Wi-Fi provisioning.** ESPHome manages Wi-Fi. Setting up Wi-Fi from the
   Marstek app succeeds for the network ESPHome is already on; a different

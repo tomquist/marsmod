@@ -100,7 +100,7 @@ CONFIG_SCHEMA = (
             # Let the MCU download its own firmware updates from the cloud.
             cv.Optional(CONF_ALLOW_MCU_OTA, default=False): cv.boolean,
             # mbedTLS's bignum code in ARM mode: TLS handshakes ~2x faster
-            # (Hame's AWS endpoint ~11 s -> ~5 s), ~3 KB more flash.
+            # (Hame's AWS endpoint 11.0 s -> 5.7 s), ~3 KB more flash.
             cv.Optional(CONF_FAST_TLS, default=True): cv.boolean,
             cv.Optional(CONF_TIME_ID): cv.use_id(time_.RealTimeClock),
             cv.Optional(CONF_BLE_SERVER_ID): cv.use_id(BK72xxBLEServer),
