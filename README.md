@@ -31,6 +31,77 @@ components are built for the other Marstek devices too.
   answers everything locally, the way
   [Marsrelay](https://github.com/tomquist/marsrelay) does.
 
+## How it works
+
+The battery's MCU still thinks it's talking to the stock module. Everything
+else hangs off that conversation:
+
+```mermaid
+flowchart LR
+  subgraph battery["Marstek battery"]
+    MCU["Device MCU<br/>stock firmware"]
+  end
+  subgraph module["FC41D module, running marsmod"]
+    AT["<b>hame_at</b><br/>AT firmware emulator"]
+    BLE["<b>bk72xx_ble_server</b><br/>Bluetooth service"]
+    LINK["Cloud link<br/>MQTT over TLS"]
+    NET["HTTP and sockets<br/>forwarded or answered locally"]
+    DEV["<b>hame_device</b><br/>device profile: keys to entities"]
+  end
+  MCU <-->|"UART: AT commands"| AT
+  App["Marstek app"] <-->|Bluetooth| BLE
+  BLE <-->|"app commands, replies"| AT
+  AT <--> LINK <--> Cloud["Hame cloud"]
+  Cloud <-.->|internet| AppC["Marstek app, remote"]
+  AT <--> NET <--> EXT["Hame HTTP API,<br/>CT and Shelly meters"]
+  AT -->|"status the MCU publishes"| DEV
+  DEV -->|"polls and commands"| AT
+  DEV <-->|"ESPHome API"| HA["Home Assistant"]
+```
+
+- **hame_at** reads the MCU's AT commands from the UART and answers them the
+  way the stock firmware does. When the MCU opens its MQTT session, the
+  session goes to the Hame cloud (cloud access on) or is answered on the
+  module (off). The same holds for its HTTP requests; see
+  [Cloud access](#cloud-access).
+- **hame_device** sees every status message the MCU publishes. It also sends
+  its own polls and commands, which reach the MCU as if they came from the
+  cloud. The device profile (`devices/`) says which keys become which
+  entities.
+- **The Marstek app over Bluetooth** talks to the MCU through the module, as
+  with the stock firmware. The MCU answers those commands over Bluetooth
+  only, so marsmod polls again after the app changes something.
+
+A poll, a setting from Home Assistant, and a change in the app:
+
+```mermaid
+sequenceDiagram
+  participant HA as Home Assistant
+  participant D as hame_device
+  participant A as hame_at
+  participant M as Device MCU
+  participant C as Hame cloud
+  participant P as Marstek app (Bluetooth)
+
+  Note over D: every 60 s
+  D->>A: poll "cd=1"
+  A->>M: MQTT message (+QMTRECV)
+  M->>A: status (AT+QMTPUB) "pe=87,kn=…"
+  A->>C: forwarded, if cloud access is on
+  A->>D: status
+  D->>HA: entity states
+
+  HA->>D: Charging Mode = 1
+  D->>A: "cd=17,md=1"
+  A->>M: MQTT message (+QMTRECV)
+  Note over D: poll again 1.5 s later
+
+  P->>A: Bluetooth write (a setting)
+  A->>M: raw bytes over the UART (as the stock module does)
+  M-->>P: reply over Bluetooth only
+  Note over D: no status message, so poll 2 s later (ble_refresh)
+```
+
 ## Layout
 
 | Path | What it is |
