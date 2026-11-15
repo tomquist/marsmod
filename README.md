@@ -358,6 +358,7 @@ the app partition from the UF2, so the module's bootloader stays, and
 | `tools/ble_spike_check.py` | Checks `examples/ble-spike.yaml` over Bluetooth: echo, timing, reconnects. |
 | `tools/b2500_ble_cmd.py` | Sends one B2500 BLE command, as the app does, and prints the replies. |
 | `tools/gen_b2500_profiles.py` | Generates `devices/b2500-v2*.yaml`. |
+| `tools/fc41d-ble-flasher.html` | A Web Bluetooth page that flashes marsmod onto a stock B2500 module over the air (experimental; see below). |
 
 The BLE tools need `bleak`; the probe and the simulator need `pyserial`.
 
@@ -371,6 +372,17 @@ Not yet. The open steps:
 3. Read the stock module's BLE MAC into `ble_mac`.
 
 `docs/design.md` has what is known so far and the open questions.
+
+### Flashing over the air (experimental)
+
+The stock module accepts an FC41D firmware URL over Bluetooth (B2500 command
+`0x24`) and then downloads and reflashes itself — no UART, no opening the
+case. `tools/fc41d-ble-flasher.html` is a Web Bluetooth page that drives it:
+host marsmod's `image_bk7231n_app.ota.rbl` on your LAN, connect to the
+battery, and send the URL. This is **unproven and can brick the module**
+(recovery then needs a wired connection inside the battery), and only works
+while the module runs stock firmware 202409, which flashes unsigned images.
+Open the page from `https://` or `http://localhost` in Chrome or Edge.
 
 ## Known limits
 

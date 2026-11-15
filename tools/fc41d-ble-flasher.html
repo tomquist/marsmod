@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FC41D BLE flasher</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --fg: #1a1d21; --muted: #5b6470;
+    --border: #d9dde3; --accent: #2d6cdf; --accent-fg: #fff;
+    --warn-bg: #fff4e5; --warn-fg: #7a4b00; --warn-border: #f0c070;
+    --danger: #c0392b; --ok: #1e8e4a; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15171b; --panel: #1e2126; --fg: #e8eaed; --muted: #9aa3ad;
+      --border: #2d323a; --accent: #4c8bf5; --warn-bg: #3a2e14; --warn-fg: #f0c878;
+      --warn-border: #5c4a1e; --danger: #e86b5c; --ok: #4fd080;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    padding: 24px 16px;
+  }
+  main { max-width: 680px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 24px 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; }
+  .warn b { color: var(--warn-fg); }
+  .warn ul { margin: 8px 0 0; padding-left: 20px; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--bg); color: var(--fg); font: inherit; font-family: var(--mono); font-size: 13px;
+  }
+  button {
+    font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 10px 16px;
+    cursor: pointer; background: var(--accent); color: var(--accent-fg);
+  }
+  button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--border); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.danger { background: var(--danger); }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .status { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+  .status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
+  .status.connected .dot { background: var(--ok); }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0; font-weight: 400; }
+  .check input { margin-top: 3px; }
+  #log {
+    font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px; height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+  }
+  #log .tx { color: var(--accent); }
+  #log .rx { color: var(--ok); }
+  #log .err { color: var(--danger); }
+  #log .note { color: var(--muted); }
+  code { font-family: var(--mono); background: var(--bg); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); }
+  .unsupported { display: none; }
+  details { margin-top: 6px; }
+  summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>FC41D BLE flasher</h1>
+  <p class="sub">Flash <a href="https://github.com/tomquist/marsmod">marsmod</a> onto a Marstek B2500's Wi-Fi module over Bluetooth, without opening the case.</p>
+
+  <div class="warn">
+    <b>Experimental — this can brick the module.</b>
+    <ul>
+      <li>If the flash fails, recovery needs a wired UART connection inside the battery.</li>
+      <li>Works only while the module still runs <b>stock firmware 202409</b> (unsigned OTA). Newer stock firmware (202512+) rejects unofficial images.</li>
+      <li>The command was reverse-engineered, not yet proven end to end. Back up the stock module first if you can, and try it on a unit you can open.</li>
+      <li>Use it only on your own device. You are responsible for the outcome.</li>
+    </ul>
+  </div>
+
+  <div id="nobt" class="warn unsupported">
+    <b>Web Bluetooth is not available in this browser.</b> Use desktop Chrome or Edge, served over <code>https://</code> or <code>http://localhost</code>
+    (open from a file:// path will not work).
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">1 · Host the firmware</h2>
+    <p style="margin:0 0 10px">The module downloads the image itself, over plain HTTP, from your network. Serve
+    marsmod's <code>image_bk7231n_app.ota.rbl</code> where the battery can reach it, e.g. on your laptop:</p>
+    <input type="text" readonly value="python3 -m http.server 8080   # run in the folder with the .rbl">
+    <p style="margin:10px 0 0; color:var(--muted)">Then the URL below is <code>http://&lt;your-lan-ip&gt;:8080/image_bk7231n_app.ota.rbl</code> — the battery's IP, not <code>localhost</code>.</p>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">2 · Connect</h2>
+    <div class="row">
+      <button id="connect">Connect to battery</button>
+      <button id="info" class="secondary" disabled>Read module info</button>
+      <span id="status" class="status"><span class="dot"></span>Not connected</span>
+    </div>
+    <details>
+      <summary>Can't find the device?</summary>
+      <p style="color:var(--muted)">The B2500 advertises as <code>HMx-1_xxxx</code> and exposes service <code>FF00</code>.
+      Only one Bluetooth central can be connected at a time, so close the Marstek app first. Make sure Bluetooth is on and the battery is awake.</p>
+    </details>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">3 · Flash</h2>
+    <label for="url">Firmware URL (the <code>.ota.rbl</code> the module should download)</label>
+    <input type="text" id="url" placeholder="http://192.168.1.50:8080/image_bk7231n_app.ota.rbl" autocomplete="off" spellcheck="false">
+    <label class="check"><input type="checkbox" id="ack"> I understand this may permanently brick the module, that recovery needs opening the case, and that the device is mine.</label>
+    <div class="row">
+      <button id="flash" class="danger" disabled>Flash FC41D</button>
+    </div>
+    <p style="margin:10px 0 0; color:var(--muted)">Sends command <code>0x24</code> (&ldquo;upload fc41d fw&rdquo;) with the URL. The module then downloads and reflashes itself, and drops off Bluetooth. Watch its behaviour and the log below.</p>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">Log</h2>
+    <div id="log"></div>
+  </div>
+
+  <p class="sub" style="font-size:13px">The frame format, UUIDs and command <code>0x24</code> are documented in
+  <a href="https://github.com/tomquist/hm2mqtt/blob/main/docs/b2500.md">hm2mqtt</a> and
+  <a href="https://github.com/tomquist/marsmod/blob/main/docs/design.md">marsmod</a>.</p>
+</main>
+
+<script>
+"use strict";
+// --- B2500 BLE constants (0000ffxx-0000-1000-8000-00805f9b34fb) ---
+const SERVICE = 0xff00, CHAR_WRITE = 0xff01, CHAR_NOTIFY = 0xff02;
+const CMD_FLASH_FC41D = 0x24;   // "upload fc41d fw": payload 0xAA + url, stores URL + arms AT+QWLANOTA
+const CMD_DEVICE_INFO = 0x04, CMD_FC41D_INFO = 0x23;
+
+const $ = s => document.querySelector(s);
+const logEl = $("#log");
+function log(msg, cls) {
+  const t = new Date().toLocaleTimeString();
+  const line = document.createElement("div");
+  if (cls) line.className = cls;
+  line.textContent = `[${t}] ${msg}`;
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, "0")).join(" ");
+
+// Frame: 0x73 | len | 0x23 | cmd | data... | xor
+// len = 4 + data.length + 1 (total frame length); xor = XOR of every byte before it, incl. 0x73.
+// Matches esphome-b2500's B2500Codec::encode_command exactly.
+function encodeFrame(cmd, data) {
+  data = data || new Uint8Array(0);
+  const len = 4 + data.length + 1;
+  const f = new Uint8Array(len);
+  f[0] = 0x73; f[1] = len; f[2] = 0x23; f[3] = cmd;
+  f.set(data, 4);
+  let x = 0;
+  for (let i = 0; i < len - 1; i++) x ^= f[i];
+  f[len - 1] = x & 0xff;
+  return f;
+}
+
+let device = null, writeChar = null, notifyChar = null;
+
+if (!navigator.bluetooth) $("#nobt").classList.remove("unsupported");
+
+async function connect() {
+  try {
+    log("Requesting device…", "note");
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SERVICE] }],
+      optionalServices: [SERVICE],
+    });
+    device.addEventListener("gattserverdisconnected", onDisconnect);
+    log(`Connecting to "${device.name || "?"}"…`, "note");
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SERVICE);
+    writeChar = await svc.getCharacteristic(CHAR_WRITE);
+    notifyChar = await svc.getCharacteristic(CHAR_NOTIFY);
+    await notifyChar.startNotifications();
+    notifyChar.addEventListener("characteristicvaluechanged", onNotify);
+    setConnected(true);
+    log(`Connected to ${device.name || "device"}.`, "rx");
+  } catch (e) {
+    log("Connect failed: " + e.message, "err");
+    setConnected(false);
+  }
+}
+
+function onDisconnect() {
+  log("Device disconnected.", "note");
+  setConnected(false);
+}
+
+function onNotify(ev) {
+  const v = new Uint8Array(ev.target.value.buffer);
+  log("RX  " + hex(v), "rx");
+  // Progress frames during an FC41D upload: 73 06 23 01 02 .. = progress, 01 03 = failed.
+  if (v.length >= 5 && v[0] === 0x73 && v[2] === 0x23 && v[3] === 0x01) {
+    if (v[4] === 0x02) log("  → module reports upload in progress", "note");
+    else if (v[4] === 0x03) log("  → module reports upload FAILED", "err");
+  }
+}
+
+async function send(frame) {
+  log("TX  " + hex(frame), "tx");
+  // Commands are sent twice for delivery reliability (per the B2500 BLE protocol).
+  for (let i = 0; i < 2; i++) {
+    if (writeChar.writeValueWithoutResponse) await writeChar.writeValueWithoutResponse(frame);
+    else await writeChar.writeValue(frame);
+    await new Promise(r => setTimeout(r, 120));
+  }
+}
+
+async function readInfo() {
+  try {
+    log("Requesting device + module info…", "note");
+    await send(encodeFrame(CMD_DEVICE_INFO, new Uint8Array([0x01])));
+    await new Promise(r => setTimeout(r, 300));
+    await send(encodeFrame(CMD_FC41D_INFO, new Uint8Array([0x01])));
+    log("Check the RX frames for the module firmware version — it must be a 202409 build to flash.", "note");
+  } catch (e) { log("Info request failed: " + e.message, "err"); }
+}
+
+async function flash() {
+  const url = $("#url").value.trim();
+  if (!/^https?:\/\/.+/.test(url)) { log("Enter a valid http:// URL first.", "err"); return; }
+  if (url.length > 120) { log("URL too long (max ~120 bytes).", "err"); return; }
+  if (!confirm(`Flash the module from:\n\n${url}\n\nThis cannot be undone from here. Continue?`)) return;
+  try {
+    const enc = new TextEncoder().encode(url);
+    const data = new Uint8Array(1 + enc.length);
+    data[0] = 0xaa;            // the 0x24 handler requires this prefix byte
+    data.set(enc, 1);
+    log(`Sending flash command for ${url}`, "note");
+    await send(encodeFrame(CMD_FLASH_FC41D, data));
+    log("Flash command sent. The module should download the image and reflash; it will drop off Bluetooth.", "rx");
+    log("If nothing happens, the module may not be on stock 202409 firmware, or may need the Marstek app's own trigger.", "note");
+  } catch (e) { log("Flash failed: " + e.message, "err"); }
+}
+
+function setConnected(c) {
+  const s = $("#status");
+  s.classList.toggle("connected", c);
+  s.lastChild.textContent = c ? "Connected" : "Not connected";
+  $("#info").disabled = !c;
+  updateFlashButton();
+}
+function updateFlashButton() {
+  const connected = $("#status").classList.contains("connected");
+  $("#flash").disabled = !(connected && $("#ack").checked && $("#url").value.trim());
+}
+
+$("#connect").addEventListener("click", connect);
+$("#info").addEventListener("click", readInfo);
+$("#flash").addEventListener("click", flash);
+$("#ack").addEventListener("change", updateFlashButton);
+$("#url").addEventListener("input", updateFlashButton);
+log("Ready. Host the .rbl, connect to the battery, then flash.", "note");
+</script>
+</body>
+</html>
