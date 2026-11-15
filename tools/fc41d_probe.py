@@ -3,7 +3,7 @@
 
 Run against the module's main UART (FC41D-TE-B: the M_UART_USB port) while
 the module still has its stock Quectel firmware. It sends the B2500 MCU's
-command set (docs/design.md §4) one at a
+command set (docs/design.md §3) one at a
 time and records every byte the module sends back, with timestamps, so the
 response formats and timing of hame_at's emulator (components/hame_at) can
 be checked against a real module.

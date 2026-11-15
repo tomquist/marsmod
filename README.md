@@ -15,6 +15,13 @@ firmware run in [marsemu](https://github.com/tomquist/marsemu). It has not
 been tested inside a real battery yet. The B2500 is the first device, and the
 components are built for the other Marstek devices too.
 
+> [!WARNING]
+> marsmod is an independent project, not affiliated with or endorsed by
+> Marstek, Hame, Quectel or Beken. Replacing the module's firmware means
+> opening the battery, which likely voids its warranty, and its board sits on
+> a ~51 V battery pack. Back up the stock module first. You do all of this at
+> your own risk. See [Safety and legal](docs/design.md#8-safety-and-legal).
+
 ## What it does
 
 - **Answers the battery's MCU like the stock module.** That covers system,
@@ -114,7 +121,7 @@ sequenceDiagram
 | `examples/ble-spike.yaml` | BLE test for the eval kit |
 | `tools/` | Bench tools: module probe, battery simulator, BLE checks, profile generator |
 | `tests/` | Host tests for the emulator, the cloud link and the message parser |
-| `docs/design.md` | Design notes and research: what the MCU expects, captures from a stock module, the plan |
+| `docs/design.md` | Design notes and research: what the MCU expects, captures from a stock module, open questions |
 
 ## Using it
 
@@ -143,6 +150,11 @@ packages:
 The rest of the example config sets up the board (`bk72xx`,
 `generic-bk7231n-qfn32`), the UART to the MCU, the BLE server and the
 `hame_at` component.
+
+Its `secrets.yaml` needs `wifi_ssid`, `wifi_password`, `ota_password` and
+`ap_password` (at least 8 characters). Anyone who reaches the ESPHome API can
+change the battery's settings; API encryption protects it on your network as
+well, but costs 44 KB of flash, so the example leaves it commented out.
 
 ### `hame_at` options
 
@@ -305,8 +317,8 @@ the app partition from the UF2, so the module's bootloader stays, and
    ltchiptool flash read bk7231n fc41d-stock.bin
    ```
 
-2. Create `examples/secrets.yaml` with `wifi_ssid` and `wifi_password`, then
-   build and flash:
+2. Create `examples/secrets.yaml` with `wifi_ssid`, `wifi_password`,
+   `ota_password` and `ap_password`, then build and flash:
 
    ```bash
    esphome compile examples/b2500-module.yaml
@@ -358,7 +370,7 @@ Not yet. The open steps:
 2. Find a safe way to reach the module.
 3. Read the stock module's BLE MAC into `ble_mac`.
 
-`docs/design.md` has the full plan and what is known so far.
+`docs/design.md` has what is known so far and the open questions.
 
 ## Known limits
 
@@ -413,3 +425,9 @@ host's `g++` and run them; no device needed.
   Hame cloud without replacing the module.
 - [esphome-b2500](https://github.com/tomquist/esphome-b2500): ESPHome on an
   external ESP32 talking to the B2500 over BLE, where marsmod started.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Marstek, Hame, Quectel and Beken are trademarks
+of their owners and are used here only to describe what the firmware works
+with.

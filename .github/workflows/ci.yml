@@ -43,7 +43,7 @@ jobs:
 
       - name: Write placeholder Wi-Fi secrets
         run: |
-          printf 'wifi_ssid: "ci"\nwifi_password: "ci-password"\n' > examples/secrets.yaml
+          printf 'wifi_ssid: "ci"\nwifi_password: "ci-password"\nota_password: "ci-ota"\nap_password: "ci-ap-password"\n' > examples/secrets.yaml
 
       - name: Build firmware
         uses: esphome/build-action@ae5408cdbc4f70692bf8e345c4982bca05a93667 # v8.1.0

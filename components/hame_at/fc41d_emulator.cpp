@@ -418,7 +418,7 @@ void Fc41dEmulator::register_handlers_() {
       return;
     }
     // key=value, not the manual's positional form (stock module:
-    // "+QGETWIFISTATE:ssid=x,bssid=44:4e:..,rssi=-79,channel=1,cipher_type=CCMP"):
+    // "+QGETWIFISTATE:ssid=x,bssid=..,rssi=-79,channel=1,cipher_type=CCMP"):
     // every family searches for "ssid=" (most also "rssi="); a B2500 that
     // misses it polls every 80 ms from its 10-minute Wi-Fi check on and starves
     // its CT polls (seen in the firmware emulator).
@@ -961,7 +961,7 @@ void Fc41dEmulator::register_handlers_() {
     }
     std::string data = s.rx.substr(0, static_cast<size_t>(n));
     s.rx.erase(0, data.size());
-    // Stock module, UDP SERVICE: '+QIRD: 5,"192.168.1.96",51494'.
+    // Stock module, UDP SERVICE: '+QIRD: 5,"192.168.1.20",51494'.
     std::string hdr = "+QIRD: " + std::to_string(data.size());
     if (s.spec.kind == "UDP SERVICE" && !s.rx_ip.empty())
       hdr += ",\"" + s.rx_ip + "\"," + std::to_string(s.rx_port);

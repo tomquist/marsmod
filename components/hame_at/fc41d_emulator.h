@@ -2,7 +2,7 @@
 
 // Emulates the Quectel FC41D AT firmware (Hame build) towards the battery MCU.
 //
-// Command set: what the B2500 MCU images send (docs/design.md §4). Formats
+// Command set: what the B2500 MCU images send (docs/design.md §3). Formats
 // and timing: the FC41D AT manual, corrected by marsemu's module model
 // (github.com/tomquist/marsemu, marsemu/fc41d/module.py), which runs the real
 // MCU images against it for minutes at a time. Where that model found the

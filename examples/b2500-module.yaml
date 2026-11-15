@@ -48,16 +48,25 @@ logger:
   # to get the logs on the debug UART (FC41D-TE-B: DEBUG_USB) as well.
   baud_rate: 0
 
+# Anyone who reaches the API, OTA or the fallback access point can change the
+# battery's settings or replace the firmware: keep the passwords in
+# secrets.yaml. API encryption protects the API on your network too, at a
+# cost of 44 KB of flash (the noise protocol); uncomment it if you can spare
+# that.
 api:
+  # encryption:
+  #   key: !secret api_key
 
 ota:
   - platform: esphome
+    password: !secret ota_password
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   ap:
     ssid: ${name}
+    password: !secret ap_password
 
 # Wi-Fi setup page on the fallback access point; 36 KB of flash with the web
 # server it needs. Without it the access point still takes ESPHome OTA.

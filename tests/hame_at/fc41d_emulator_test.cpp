@@ -2,7 +2,7 @@
 // format strings from the HMA-1 V255 / HMB-1 V144 / HMJ-2 V118 MCU images with
 // values filled in. Formats and timing follow marsemu, which runs those images
 // against a module model, and captures from a stock module (docs/design.md
-// §4.1).
+// §3.2).
 
 #include "fc41d_emulator.h"
 #include "test_util.h"
