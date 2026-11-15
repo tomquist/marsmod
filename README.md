@@ -378,11 +378,20 @@ Not yet. The open steps:
 The stock module accepts an FC41D firmware URL over Bluetooth (B2500 command
 `0x24`) and then downloads and reflashes itself — no UART, no opening the
 case. `tools/fc41d-ble-flasher.html` is a Web Bluetooth page that drives it:
-host marsmod's `image_bk7231n_app.ota.rbl` on your LAN, connect to the
-battery, and send the URL. This is **unproven and can brick the module**
-(recovery then needs a wired connection inside the battery), and only works
-while the module runs stock firmware 202409, which flashes unsigned images.
-Open the page from `https://` or `http://localhost` in Chrome or Edge.
+open it in Chrome or Edge (from `https://` or `http://localhost`), connect to
+the battery, and send the firmware URL.
+
+The URL it points at is `examples/b2500-generic.yaml` — a single prebuilt
+image that needs no per-unit settings: it takes a stable identity from the
+chip (so the battery shows up in the Marstek app as a new device to add once)
+and asks for Wi-Fi on a setup access point on first boot. It's published with
+each release, and the flasher is prefilled with that URL.
+
+This is **unproven and can brick the module** (recovery then needs a wired
+connection inside the battery), and only works while the module runs stock
+firmware 202409, which flashes unsigned images. For the best chance of
+keeping the battery's original identity and of a working recovery path, use
+`b2500-module.yaml` with the stock BLE MAC and a backup instead.
 
 ## Known limits
 

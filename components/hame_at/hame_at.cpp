@@ -81,13 +81,20 @@ void HameAtComponent::setup() {
   });
 
   if (this->ble_mac_.empty()) {
+    // No ble_mac configured (a generic image). With no mac_address on
+    // bk72xx_ble_server either, the BDK advertises at the Wi-Fi MAC with the
+    // last byte + 1 (see bk72xx_ble_server/bdaddr_override.cpp), so report
+    // that here to keep QBLEADDR? and the advertised address in step. The
+    // battery then has a stable identity derived from the chip, and shows up
+    // in the Marstek app as a new device; set ble_mac to the stock module's
+    // BLE address to keep its original identity instead.
     uint8_t mac[6];
     get_mac_address_raw(mac);
+    mac[5] = static_cast<uint8_t>(mac[5] + 1);
     char buf[18];
     snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     this->ble_mac_ = buf;
-    ESP_LOGW(TAG, "ble_mac not set, using %s; set the stock module's BLE MAC to keep the battery's identity",
-             buf);
+    ESP_LOGW(TAG, "ble_mac not set; using the chip-derived address %s (the battery registers as a new device)", buf);
   }
   this->emulator_.set_ble_mac(this->ble_mac_);
 

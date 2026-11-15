@@ -86,11 +86,10 @@
   </div>
 
   <div class="panel">
-    <h2 style="margin-top:0">1 · Host the firmware</h2>
-    <p style="margin:0 0 10px">The module downloads the image itself, over plain HTTP, from your network. Serve
-    marsmod's <code>image_bk7231n_app.ota.rbl</code> where the battery can reach it, e.g. on your laptop:</p>
-    <input type="text" readonly value="python3 -m http.server 8080   # run in the folder with the .rbl">
-    <p style="margin:10px 0 0; color:var(--muted)">Then the URL below is <code>http://&lt;your-lan-ip&gt;:8080/image_bk7231n_app.ota.rbl</code> — the battery's IP, not <code>localhost</code>.</p>
+    <h2 style="margin-top:0">1 · The firmware</h2>
+    <p style="margin:0 0 10px">The field below is prefilled with the prebuilt generic marsmod image published with each release — nothing to host.</p>
+    <p style="margin:0; color:var(--muted)">If the module can't fetch it (some only do plain HTTP, no redirects), download the <code>.ota.rbl</code> and serve it yourself where the battery can reach it, then paste that URL:</p>
+    <input type="text" readonly value="python3 -m http.server 8080   # in the folder with the .rbl → http://<your-lan-ip>:8080/<file>.ota.rbl">
   </div>
 
   <div class="panel">
@@ -110,7 +109,7 @@
   <div class="panel">
     <h2 style="margin-top:0">3 · Flash</h2>
     <label for="url">Firmware URL (the <code>.ota.rbl</code> the module should download)</label>
-    <input type="text" id="url" placeholder="http://192.168.1.50:8080/image_bk7231n_app.ota.rbl" autocomplete="off" spellcheck="false">
+    <input type="text" id="url" placeholder="http://192.168.1.50:8080/b2500-generic.ota.rbl" autocomplete="off" spellcheck="false">
     <label class="check"><input type="checkbox" id="ack"> I understand this may permanently brick the module, that recovery needs opening the case, and that the device is mine.</label>
     <div class="row">
       <button id="flash" class="danger" disabled>Flash FC41D</button>
@@ -130,6 +129,12 @@
 
 <script>
 "use strict";
+// The image the module downloads. The prebuilt generic B2500 build is
+// published with each marsmod release. Override it in the field below with
+// your own host if the module can't fetch this URL (some only do plain HTTP,
+// without redirects — a GitHub download redirects to a CDN over HTTPS).
+const DEFAULT_FIRMWARE_URL = "https://github.com/tomquist/marsmod/releases/latest/download/b2500-generic.ota.rbl";
+
 // --- B2500 BLE constants (0000ffxx-0000-1000-8000-00805f9b34fb) ---
 const SERVICE = 0xff00, CHAR_WRITE = 0xff01, CHAR_NOTIFY = 0xff02;
 const CMD_FLASH_FC41D = 0x24;   // "upload fc41d fw": payload 0xAA + url, stores URL + arms AT+QWLANOTA
@@ -258,7 +263,8 @@ $("#info").addEventListener("click", readInfo);
 $("#flash").addEventListener("click", flash);
 $("#ack").addEventListener("change", updateFlashButton);
 $("#url").addEventListener("input", updateFlashButton);
-log("Ready. Host the .rbl, connect to the battery, then flash.", "note");
+$("#url").value = DEFAULT_FIRMWARE_URL;
+log("Ready. Connect to the battery, then flash. The firmware URL is prefilled.", "note");
 </script>
 </body>
 </html>

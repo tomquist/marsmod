@@ -35,6 +35,7 @@ jobs:
       matrix:
         example:
           - b2500-module
+          - b2500-generic
           - ble-spike
       fail-fast: false
     steps:
