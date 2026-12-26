@@ -156,11 +156,16 @@ async def to_code(config):
     # (RFC 5227). Some B2500 firmwares (V226.5, HMJ-1 V110) wait 6.5 s for Wi-Fi,
     # then switch the module off and on; the stock module needs 1 s.
     cg.add_build_flag("-DLWIP_DHCP_DOES_ACD_CHECK=0")
+    # Less flash: no exception unwinder (no_unwind.c), and SHA-256 as a loop
+    # instead of unrolled.
+    cg.add_build_flag("-DHAME_AT_NO_UNWIND")
+    cg.add_build_flag("-DMBEDTLS_SHA256_SMALLER=")
     if config[CONF_FAST_TLS]:
         # mbedTLS's bignum code in ARM mode (UMLAL) instead of the SDK's
         # Thumb-1: the RSA signature of a TLS handshake with a client key gets
         # faster.
         cg.add_platformio_option("extra_scripts", [f"pre:{Path(__file__).parent / 'pio_bignum_arm.py'}"])
+    cg.add_platformio_option("extra_scripts", [f"post:{Path(__file__).parent / 'pio_update_size.py'}"])
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)
