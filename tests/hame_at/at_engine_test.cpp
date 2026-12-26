@@ -65,11 +65,11 @@ static void test_parse() {
 static void test_lines_and_resync() {
   Harness h;
   h.send("AT\r\n");
-  EXPECT_STR(h.take(), "\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\n");
   // CR only, LF only, and several lines in one burst.
   h.send("AT+QA\rAT+QB\nAT+QC\r\n");
   EXPECT_EQ(h.seen.size(), 3u);
-  EXPECT_STR(h.take(), "\r\nOK\r\n\r\nOK\r\n\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\nOK\r\nOK\r\n");
   // Split across feeds.
   h.seen.clear();
   h.send("AT+QMT");
@@ -95,7 +95,7 @@ static void test_echo() {
   Harness h;
   h.engine.set_echo(true);
   h.send("AT\r\n");
-  EXPECT_STR(h.take(), "AT\r\n\r\nOK\r\n");
+  EXPECT_STR(h.take(), "AT\r\nOK\r\n");
 }
 
 static void test_data_mode() {
@@ -116,7 +116,7 @@ static void test_data_mode() {
   h.send("3456AT\r\n");  // 4 + 6 = 10 bytes data, then "AT\r\n" is a command again
   EXPECT_EQ(got.size(), 10u);
   EXPECT_STR(std::string(got.begin(), got.end()), "AT\r\n123456");
-  EXPECT_STR(h.take(), "\r\nOK\r\n\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\nOK\r\n");
   EXPECT(h.engine.get_mode() == AtEngine::Mode::LINE);
 
   // Short data times out and returns to command mode.
@@ -150,7 +150,7 @@ static void test_transparent() {
   h.now += AtEngine::PLUS_GUARD_MS;
   h.engine.poll(h.now);
   EXPECT(exited);
-  EXPECT_STR(h.take(), "\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\n");
   EXPECT(h.engine.get_mode() == AtEngine::Mode::LINE);
   // A lone "+" burst is data.
   sunk.clear();

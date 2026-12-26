@@ -54,6 +54,9 @@ logger:
 # cost of 44 KB of flash (the noise protocol); uncomment it if you can spare
 # that.
 api:
+  # ESPHome restarts every 15 minutes while no Home Assistant is connected. The
+  # battery needs the module for the app, the cloud and its meter regardless.
+  reboot_timeout: 0s
   # encryption:
   #   key: !secret api_key
 

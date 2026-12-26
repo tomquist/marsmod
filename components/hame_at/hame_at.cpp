@@ -1,5 +1,7 @@
 #include "hame_at.h"
 
+#include "esphome/components/wifi/wifi_component.h"
+
 #include <WiFi.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
@@ -9,7 +11,6 @@
 #include <cstring>
 #include <memory>
 
-#include "esphome/components/wifi/wifi_component.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -118,6 +119,7 @@ void HameAtComponent::setup() {
   this->worker_started_ = this->worker_.start(this->mqtt_forwarding_());
   if (!this->worker_started_)
     ESP_LOGE(TAG, "Could not start the network task; cloud forwarding and HTTP are unavailable");
+  this->load_certs_();
 
 #ifdef USE_BK72XX
   // After the uart component's begin(), which registered LibreTiny's callback.
@@ -125,7 +127,9 @@ void HameAtComponent::setup() {
 #endif
 
   // Power-up: "ready", then the station once the MCU is quiet.
-  this->emulator_.power_on(millis());
+  // ESPHome needs longer to get here than the stock module needs to start, so
+  // "ready" is due at once: until then the MCU's commands are lost.
+  this->emulator_.power_on(millis(), 0);
 }
 
 
@@ -167,7 +171,8 @@ void HameAtComponent::loop() {
   std::string topic, payload;
   while (this->worker_.pop_message(topic, payload)) {
     ESP_LOGD(TAG, "cloud -> MCU %s: %s", topic.c_str(), payload.c_str());
-    this->emulator_.mqtt_receive(topic, payload);
+    if (!this->emulator_.mqtt_receive(topic, payload))
+      ESP_LOGW(TAG, "Message for the MCU on %s dropped", topic.c_str());
   }
   uint32_t id;
   HttpResult result;
@@ -246,17 +251,17 @@ static const char *mode_name(CloudMode m) {
   return m == CloudMode::FORWARD ? "forward" : m == CloudMode::LOCAL ? "local" : "auto";
 }
 
-void HameAtComponent::send_to_mcu(const std::string &payload, const std::string &topic) {
+bool HameAtComponent::send_to_mcu(const std::string &payload, const std::string &topic) {
   std::string t = topic;
   if (t.empty()) {
     const auto &topics = this->emulator_.mqtt_topics();
     if (topics.empty()) {
       ESP_LOGW(TAG, "MCU has no MQTT subscription yet; message dropped");
-      return;
+      return false;
     }
     t = topics.front();
   }
-  this->emulator_.mqtt_receive(t, payload);
+  return this->emulator_.mqtt_receive(t, payload);
 }
 
 void HameAtComponent::ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_t uuid) {
@@ -269,6 +274,11 @@ void HameAtComponent::ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_
 
 WifiStatus HameAtComponent::wifi_status() {
   WifiStatus st;
+  uint8_t mac[6];
+  get_mac_address_raw(mac);
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  st.mac = buf;
   st.connected = wifi::global_wifi_component != nullptr && wifi::global_wifi_component->is_connected();
   if (!st.connected)
     return st;
@@ -280,11 +290,6 @@ WifiStatus HameAtComponent::wifi_status() {
   st.gateway = ip_str(WiFi.gatewayIP());
   st.netmask = ip_str(WiFi.subnetMask());
   st.dns = ip_str(WiFi.dnsIP(0));
-  uint8_t mac[6];
-  get_mac_address_raw(mac);
-  char buf[18];
-  snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  st.mac = buf;
   return st;
 }
 
@@ -617,16 +622,80 @@ void HameAtComponent::service_sockets_() {
   }
 }
 
+// The MCU uploads its certificates only when it starts itself. The stock module
+// has them in flash; without them, the cloud link would stay down after every
+// restart of the module alone (update, watchdog, reboot_timeout).
+static const char *const CERT_KINDS[] = {"CA", "User Cert", "User Key"};
+static constexpr uint32_t CERT_PREF_KEY = 0x48414D45;  // "HAME": the records; +1..+3: the texts
+static constexpr size_t CERT_SIZE_MAX = 3072;          // has to fit into a 4 KB sector of the storage
+
+static int cert_index(const std::string &kind) {
+  for (size_t i = 0; i < sizeof(CERT_KINDS) / sizeof(CERT_KINDS[0]); i++) {
+    if (kind == CERT_KINDS[i])
+      return i;
+  }
+  return -1;
+}
+
+void HameAtComponent::load_certs_() {
+  this->cert_records_pref_ = global_preferences->make_preference(sizeof(this->cert_records_), CERT_PREF_KEY);
+  if (!this->cert_records_pref_.load(&this->cert_records_))
+    memset(this->cert_records_, 0, sizeof(this->cert_records_));
+  std::string pems[CERTS];
+  bool complete = true;
+  for (size_t i = 0; i < CERTS; i++) {
+    const CertRecord &r = this->cert_records_[i];
+    this->cert_prefs_[i] = global_preferences->make_preference(r.size, CERT_PREF_KEY + 1 + i);
+    if (r.size != 0 && r.size <= CERT_SIZE_MAX) {
+      pems[i].resize(r.size);
+      if (!this->cert_prefs_[i].load(reinterpret_cast<uint8_t *>(&pems[i][0]), r.size) ||
+          Fc41dEmulator::cert_checksum(pems[i]) != r.checksum)
+        pems[i].clear();
+    }
+    complete = complete && !pems[i].empty();
+  }
+  // The B2500 looks at the key only: without the full set, let it upload all.
+  if (!complete)
+    return;
+  for (size_t i = 0; i < CERTS; i++) {
+    this->emulator_.restore_cert(CERT_KINDS[i], pems[i]);
+    if (this->worker_started_)
+      this->worker_.set_credential(CERT_KINDS[i], std::move(pems[i]));
+  }
+}
+
+void HameAtComponent::save_cert_record_(size_t index, const CertRecord &record) {
+  this->cert_records_[index] = record;
+  this->cert_records_pref_.save(&this->cert_records_);
+}
+
 void HameAtComponent::ssl_cert(const std::string &kind, const std::vector<uint8_t> &data) {
   ESP_LOGD(TAG, "MCU uploaded %s (%u bytes)", kind.c_str(), (unsigned) data.size());
-  if (kind != "CA" && kind != "User Cert" && kind != "User Key") {
+  const int index = cert_index(kind);
+  if (index < 0) {
     ESP_LOGW(TAG, "Unknown certificate kind '%s'", kind.c_str());
     return;
   }
+  // Written at once (if it changed): the MCU waits for the answer, and a copy
+  // that waits for the next regular write would take RAM from the handshake.
+  const bool fits = !data.empty() && data.size() <= CERT_SIZE_MAX;
+  bool saved = fits && this->cert_prefs_[index].save(data.data(), data.size());
+  const uint16_t checksum = Fc41dEmulator::cert_checksum(std::string(data.begin(), data.end()));
+  this->save_cert_record_(index, saved ? CertRecord{static_cast<uint16_t>(data.size()), checksum} : CertRecord{});
+  saved = this->cert_records_pref_.sync() && saved;
+  if (!saved)
+    ESP_LOGW(TAG, "%s not saved: after a restart of the module it is missing until the MCU restarts", kind.c_str());
   // Only the net worker keeps them (for the cloud link): RAM is short, and
   // the TLS handshake with a client certificate needs every KB.
   if (this->worker_started_)
     this->worker_.set_credential(kind, std::string(data.begin(), data.end()));
+}
+
+void HameAtComponent::ssl_cert_deleted(const std::string &kind) {
+  // Written with the next upload, or soon: mostly the same one comes back.
+  const int index = cert_index(kind);
+  if (index >= 0)
+    this->save_cert_record_(index, CertRecord{});
 }
 
 void HameAtComponent::module_restart() {

@@ -500,6 +500,7 @@ void AtEngine::handle_line_(const std::string &line) {
 }
 
 void AtEngine::dispatch_(AtCommand &cmd, const std::string &shown) {
+  this->command_count_++;
   if (this->logger_)
     this->logger_(true, shown);
   if (this->echo_)

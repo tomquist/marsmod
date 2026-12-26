@@ -200,25 +200,25 @@ to Hame, "hame_tcp"), `AT+QBLESEND`, `AT+QWDG` (module watchdog), `AT+QGMR`,
 MCU image uses those. **Every `+Q` format string is the same as in the
 generic build except one:** push-mode socket data is
 `%s+QIURC: "recv",%d,%d,"%s",%d%s` (generic: a comma after the port).
-Responses (`OK`/`ERROR`) are built in code shared by both, so the Hame build
-almost certainly answers with a bare `OK\r\n` too.
+Responses (`OK`/`ERROR`) are the same as in the generic build: run in marsemu's
+FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
 
 - **Framing.** Responses have no leading CRLF: `OK\r\n`,
   `+QVERSION:…\r\nOK\r\n`. Unsolicited output does: `\r\nready\r\n`,
   `\r\n+QHTTPGET: 0,200\r\n`, `\r\n+QMTOPEN: 0,-1\r\n`, `\r\n+QIOPEN: 1,0\r\n`,
   `\r\n+QIURC: …`, `\r\nCONNECT\r\n`. Exception: `+QSTASTAT:…\r\n` has none.
   `+++` is answered with a bare `OK\r\n`.
-- **marsmod keeps `\r\n<text>\r\n` for responses for now.** The HMA V232
-  image in marsemu, with the module model switched to the stock framing,
-  loses the first `+QHTTPGET` result when its CT task sends a `QISEND` in
-  between, and retries the time request 30 s later. The MCU's `send_at`
-  (0x0800E8D8) is non-blocking and shares one "OK seen" flag (0x20007DA3)
-  between tasks. With CRLF-framed responses the same moment goes through. A
-  capture from a battery's own module would settle which one the Hame build
-  uses.
+- **marsmod answers the same way.** An HMI microinverter never gets past
+  `AT+QGETIP` if the answer starts with a CRLF. Bare answers have a catch that
+  the stock module shares: an MCU loses an MQTT message, and with it a pending
+  HTTP result, if the message arrives during an HTTP exchange, right after a
+  command or together with others. With polls from Home Assistant that would
+  happen often, so marsmod holds messages back until the MCU listens, for at
+  most 5 s if it never pauses.
 - **System.** `ATE0`/`ATE1` → `ERROR`; unknown commands → `ERROR`;
   `AT+QECHO=0` → `OK`. `ready` ~1.1 s after reset (after two glitch bytes
-  `ff 00`). `+QVERSION:` and `+QWLMAC:` without a space; MACs lower case.
+  `ff 00`), and the module is deaf until then: the CT003 relies on that after
+  `AT+QRST`. `+QVERSION:` and `+QWLMAC:` without a space; MACs lower case.
   `QBLEADDR` is the Wi-Fi MAC with different last two bytes
   (`aa:bb:cc:00:11:22` / `aa:bb:cc:00:11:23`), so it cannot be derived:
   copy it from the stock module.
@@ -308,9 +308,14 @@ The MCU's MQTT session always ends on the module, so the MCU is always
     the module.
   - **The cloud link has its own reconnect loop** and never touches the MCU's
     session state, so a cloud outage doesn't disturb local control.
-- **Certificates** are kept in RAM only, never logged and never exposed
-  through the API. After a module restart `AT+QSSLCERT?` reports none stored,
-  and the MCU uploads them again.
+- **Certificates** are stored in flash, like in the stock module, never logged
+  and never exposed through the API. The MCU uploads them only when it starts
+  itself; if they were gone after a restart of the module alone (update,
+  watchdog, `reboot_timeout`), the cloud link would stay down until then.
+- **A restart of the module alone** goes unnoticed by a B2500: it keeps using
+  sockets but never opens a new MQTT session, with the stock module either.
+  If the MCU has not sent `AT+QMTOPEN` 45 s after `GOT_IP`, marsmod sends
+  `+QMTSTAT: 0,1` (session lost), and the MCU connects again.
 - **TLS on the BK7231N.** ESPHome's `mqtt:` TLS is ESP32-only, so `hame_at`
   has a small MQTT 3.1.1 client on the SDK's mbedTLS 2.6. The README's "Known
   limits" has the cipher suites, memory and handshake times.
@@ -397,9 +402,9 @@ this module, not just the B2500.
 5. **CT002/CT003 certificates.** These expect factory certificates in the
    module. With none reported they upload them from their own SPI flash (seen
    in marsemu); unverified on hardware.
-6. **Families with no FC41D commands.** Jupiter Plus (JPLS) and the HMI
-   microinverters show no FC41D AT commands in their images at all: a
-   different module, or encrypted images.
+6. **Jupiter Plus (JPLS) and HMI microinverters** use the FC41D like the other
+   families (seen in marsemu). Images without FC41D commands are those of
+   other controllers in the same device, such as the MPPT.
 
 ## 6. Research
 
@@ -490,9 +495,6 @@ it, by risk:
    its own handling?
 8. Does the MCU ever reset the module itself (it has `AT+QRST`; does it also
    toggle CEN)?
-9. Which response framing does Hame's build use (§3.2)? A UART capture from a
-   battery's own module settles it.
-
 ## 8. Safety and legal
 
 - **The board sits on a ~51 V LiFePO₄ pack.** `P-` is pack negative.

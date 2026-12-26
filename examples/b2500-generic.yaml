@@ -43,6 +43,9 @@ logger:
 # Open on the LAN (no per-device key in a shared image). Rebuild from
 # b2500-module.yaml for an encrypted API.
 api:
+  # ESPHome restarts every 15 minutes while no Home Assistant is connected. The
+  # battery needs the module for the app, the cloud and its meter regardless.
+  reboot_timeout: 0s
 
 ota:
   - platform: esphome

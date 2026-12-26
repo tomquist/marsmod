@@ -20,6 +20,7 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/preferences.h"
 
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
@@ -73,7 +74,8 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
 
   /// Deliver a message to the MCU as if it came from its broker. Empty topic:
   /// the MCU's first subscription (its App control topic).
-  void send_to_mcu(const std::string &payload, const std::string &topic = "");
+  /// False if the MCU does not get it: no session, or too many are waiting.
+  bool send_to_mcu(const std::string &payload, const std::string &topic = "");
   /// Write to the MCU as a BLE central would.
   void ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_t uuid = 0xFF01);
 
@@ -116,6 +118,7 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void socket_send(int id, const std::string &data, const std::string &ip, int port) override;
   void socket_close(int id) override;
   void ssl_cert(const std::string &kind, const std::vector<uint8_t> &data) override;
+  void ssl_cert_deleted(const std::string &kind) override;
   void module_restart() override;
 
  protected:
@@ -161,6 +164,18 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   bool worker_started_{false};
   bool network_up_{false};
   uint32_t next_http_id_{1};
+  // The MCU's certificates in flash: a record that tells their sizes and
+  // checksums (a write may have been cut off), and the texts.
+  static constexpr size_t CERTS = 3;
+  void load_certs_();
+  struct CertRecord {
+    uint16_t size;
+    uint16_t checksum;
+  };
+  void save_cert_record_(size_t index, const CertRecord &record);
+  CertRecord cert_records_[CERTS]{};
+  ESPPreferenceObject cert_records_pref_;
+  ESPPreferenceObject cert_prefs_[CERTS];
   std::map<uint32_t, std::function<void(HttpResult)>> http_pending_;
   std::map<int, LiveSocket> sockets_;
   std::string last_cloud_status_;

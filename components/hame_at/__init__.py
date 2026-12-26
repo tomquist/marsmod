@@ -148,6 +148,14 @@ async def to_code(config):
     # wrapper in tls_session.cpp lets our sessions start at 512 B.
     cg.add_build_flag("-DHAME_AT_WRAP_CONFIRM_CONTENT_LEN")
     cg.add_build_flag("-Wl,--wrap=mbedtls_ssl_confirm_content_len")
+    # The SDK drops the DHCP client's memory with every Wi-Fi reconnect; see
+    # netif_dhcp.c.
+    cg.add_build_flag("-DHAME_AT_WRAP_NETIF_REMOVE")
+    cg.add_build_flag("-Wl,--wrap=netif_remove")
+    # lwIP 2.2 probes the address it got by DHCP for about 7 s before it uses it
+    # (RFC 5227). Some B2500 firmwares (V226.5, HMJ-1 V110) wait 6.5 s for Wi-Fi,
+    # then switch the module off and on; the stock module needs 1 s.
+    cg.add_build_flag("-DLWIP_DHCP_DOES_ACD_CHECK=0")
     if config[CONF_FAST_TLS]:
         # mbedTLS's bignum code in ARM mode (UMLAL) instead of the SDK's
         # Thumb-1: the RSA signature of a TLS handshake with a client key gets
