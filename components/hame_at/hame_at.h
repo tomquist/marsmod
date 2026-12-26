@@ -88,6 +88,8 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void add_on_mcu_publish_callback(std::function<void(const std::string &, const std::string &)> &&cb) {
     this->publish_callbacks_.add(std::move(cb));
   }
+  /// The topics the MCU subscribed to; they contain the device's type and id.
+  const std::vector<std::string> &mcu_topics() const { return this->emulator_.mqtt_topics(); }
   /// The MCU has an MQTT session with a subscription, so send_to_mcu() works.
   /// The MCU listens for commands: it has subscribed, a few seconds ago, and
   /// is not waiting for an HTTP answer. A B2500 (HMA V232) ignores commands
@@ -200,7 +202,27 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
 };
 
 #ifdef USE_SWITCH
-class CloudSwitch : public switch_::Switch, public Parented<HameAtComponent> {
+class CloudSwitch : public switch_::Switch, public Component, public Parented<HameAtComponent> {
+ public:
+  void setup() override {
+    // As it was left. The first time as configured with `cloud:`, unless the
+    // restore mode says off.
+    optional<bool> state;
+    if (this->restore_mode & switch_::RESTORE_MODE_PERSISTENT_MASK) {
+      state = this->get_initial_state();
+      if (state.has_value()) {
+        state = *state != ((this->restore_mode & switch_::RESTORE_MODE_INVERTED_MASK) != 0);
+      } else if (!(this->restore_mode & switch_::RESTORE_MODE_ON_MASK)) {
+        state = false;
+      }
+    } else {
+      state = this->get_initial_state_with_restore_mode();
+    }
+    this->write_state(state.has_value() ? *state != this->is_inverted() : this->parent_->is_cloud_enabled());
+  }
+  /// Before the parent's, which opens the first connection.
+  float get_setup_priority() const override { return setup_priority::DATA; }
+
  protected:
   void write_state(bool state) override {
     this->parent_->set_cloud_enabled(state);
