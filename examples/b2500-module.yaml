@@ -51,8 +51,8 @@ logger:
 # Anyone who reaches the API, OTA or the fallback access point can change the
 # battery's settings or replace the firmware: keep the passwords in
 # secrets.yaml. API encryption protects the API on your network too, at a
-# cost of 44 KB of flash (the noise protocol); uncomment it if you can spare
-# that.
+# cost of 44 KB of flash (the noise protocol). For that, leave out
+# captive_portal below.
 api:
   # ESPHome restarts every 15 minutes while no Home Assistant is connected. The
   # battery needs the module for the app, the cloud and its meter regardless.

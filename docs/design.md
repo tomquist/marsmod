@@ -291,9 +291,9 @@ decisions behind it:
 The MCU's MQTT session always ends on the module, so the MCU is always
 "connected" and local polling and control never depend on the internet.
 
-- **Local.** `hame_device` injects polls and commands via `+QMTRECV` on the
-  topic the MCU subscribed to, and decodes every `QMTPUB` into entities
-  according to the device profile.
+- **Local.** `hame_auto` (or `hame_device`, with a profile in YAML) injects
+  polls and commands via `+QMTRECV` on the topic the MCU subscribed to, and
+  decodes every `QMTPUB` into entities. See 4.4.
 - **Cloud forwarding** (`cloud: true` by default, also a switch in Home
   Assistant). marsmod opens a real MQTT session to the Hame cloud with
   exactly what the MCU sent: host and port (`QMTOPEN`), client id, user and
@@ -365,6 +365,31 @@ its per-connection tables (`gapc_env`, `gattc_env`, `l2cc_env`) each hold a
 single entry. A second simultaneous central would need a library built by
 Beken with more.
 
+### 4.4 One image for all devices
+
+`hame_auto` describes every device family. Three things made them fit:
+
+- **Tables instead of generated code.** ESPHome generates about 550 bytes of
+  code and strings per entity. Here an entity is a record of a few bytes plus
+  its name, and strings are shared. One small engine (`profile.cpp`) reads
+  them. The image with all families is as large as the one with the B2500
+  alone in YAML.
+- **Entity slots instead of entities.** ESPHome's entity lists are filled at
+  startup. The module therefore saves which entities the device has and
+  restarts once. The slots are static arrays sized for the largest device.
+- **Leaving out what this module never uses**: the C++ unwinder with its
+  tables (there are no exceptions, and a crash is reported by address), and
+  the unrolled SHA-256.
+
+The limit is the update, not the app partition: the packed image has to fit
+the download partition of 679,936 bytes. `pio_update_size.py` fails the build
+if it does not.
+
+An entity's object id is a hash of its kind and name, so it survives changes
+to the tables. An entity that has been learned stays until the device's
+firmware version changes. Otherwise a value that comes and goes would restart
+the module each time.
+
 ## 5. Other Marstek devices
 
 The goal is full Home Assistant integration for every Marstek device with
@@ -379,13 +404,12 @@ this module, not just the B2500.
   `ff01`/`ff02`/`ff06`.
 - **Venus-specific behaviour.** MQTT self-echo, HTTP request headers and the
   retain flag are handled.
+- **Entities** for all families, following hm2mqtt's definitions and compared
+  with hm2mqtt on what the real MCU firmware reports in marsemu.
 
 **Still missing:**
 
-1. **Device profiles.** Only the B2500 has one. The others need ports of
-   hm2mqtt's definitions (`venus.ts`, `venusEMini.ts`, `jupiter.ts`,
-   `ct002.ts`, `hmiInverter.ts`, …).
-2. **Venus A's `TCP LISTENER`.** Only one Venus A build (1487) opens an FC41D
+1. **Venus A's `TCP LISTENER`.** Only one Venus A build (1487) opens an FC41D
    TCP server ("tcp server open sucess", `+QISTATE: 11,"TCP INCOMING"`),
    apparently Modbus TCP over Wi-Fi; it is gone again in 1491 and later.
    Listeners are not supported, so that build's Wi-Fi Modbus would not work.
@@ -394,15 +418,15 @@ this module, not just the B2500.
    Wi-Fi local API (UDP JSON-RPC: `Marstek.GetDevice`, `ES.GetMode`/`SetMode`,
    `BLE.GetStatus`…) goes through the module's `UDP SERVICE` sockets, which
    `hame_at` passes through.
-3. **Multiple MQTT client indices.** Venus and Jupiter pass the client index
+2. **Multiple MQTT client indices.** Venus and Jupiter pass the client index
    as `%d`. `hame_at` keeps one session; whether any firmware opens a second
    client concurrently is unknown.
-4. **Hardware access per family:** where the FC41D sits, whether it is
+3. **Hardware access per family:** where the FC41D sits, whether it is
    flashable, and which UART pins it uses.
-5. **CT002/CT003 certificates.** These expect factory certificates in the
+4. **CT002/CT003 certificates.** These expect factory certificates in the
    module. With none reported they upload them from their own SPI flash (seen
    in marsemu); unverified on hardware.
-6. **Jupiter Plus (JPLS) and HMI microinverters** use the FC41D like the other
+5. **Jupiter Plus (JPLS) and HMI microinverters** use the FC41D like the other
    families (seen in marsemu). Images without FC41D commands are those of
    other controllers in the same device, such as the MPPT.
 

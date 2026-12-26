@@ -109,7 +109,7 @@
   <div class="panel">
     <h2 style="margin-top:0">3 · Flash</h2>
     <label for="url">Firmware URL (the <code>.ota.rbl</code> the module should download)</label>
-    <input type="text" id="url" placeholder="http://192.168.1.50:8080/b2500-generic.ota.rbl" autocomplete="off" spellcheck="false">
+    <input type="text" id="url" placeholder="http://192.168.1.50:8080/marsmod.ota.rbl" autocomplete="off" spellcheck="false">
     <label class="check"><input type="checkbox" id="ack"> I understand this may permanently brick the module, that recovery needs opening the case, and that the device is mine.</label>
     <div class="row">
       <button id="flash" class="danger" disabled>Flash FC41D</button>
@@ -129,11 +129,11 @@
 
 <script>
 "use strict";
-// The image the module downloads. The prebuilt generic B2500 build is
+// The image the module downloads. The prebuilt image is
 // published with each marsmod release. Override it in the field below with
 // your own host if the module can't fetch this URL (some only do plain HTTP,
 // without redirects — a GitHub download redirects to a CDN over HTTPS).
-const DEFAULT_FIRMWARE_URL = "https://github.com/tomquist/marsmod/releases/latest/download/b2500-generic.ota.rbl";
+const DEFAULT_FIRMWARE_URL = "https://github.com/tomquist/marsmod/releases/latest/download/marsmod.ota.rbl";
 
 // --- B2500 BLE constants (0000ffxx-0000-1000-8000-00805f9b34fb) ---
 const SERVICE = 0xff00, CHAR_WRITE = 0xff01, CHAR_NOTIFY = 0xff02;

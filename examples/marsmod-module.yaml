@@ -1,0 +1,39 @@
+# marsmod.yaml for one particular device: with its original Bluetooth address,
+# your Wi-Fi, and passwords.
+#
+# The device derives its identity in the Marstek app from the module's
+# Bluetooth address, so with the stock module's address it stays the same
+# device there. Back up the stock module before flashing; the address is in the
+# backup (or in a capture of the module's UART):
+#   ltchiptool flash read bk7231n fc41d-stock.bin
+#
+# secrets.yaml needs wifi_ssid, wifi_password, ota_password and ap_password (at
+# least 8 characters).
+
+substitutions:
+  name: marsmod-module
+  ble_mac: "AA:BB:CC:DD:EE:FF"
+
+packages:
+  marsmod: !include marsmod.yaml
+
+esphome:
+  name_add_mac_suffix: false
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: ${name}
+    password: !secret ap_password
+
+ota:
+  - platform: esphome
+    id: !extend esphome_ota
+    password: !secret ota_password
+
+bk72xx_ble_server:
+  mac_address: ${ble_mac}
+
+hame_at:
+  ble_mac: ${ble_mac}
