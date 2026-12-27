@@ -209,6 +209,9 @@ def test_b2500_phase_diagnosis_needs_a_new_firmware(device, device_type, version
     assert ("ct_diagnosis" in d.polls()) == asked
 
 
+VENUS = "tot_i=100,tot_o=90,ele_d=1,cel_p=512,cel_c=55,dev_n={version},wor_m=1,mdp_w=2500,cts_m=0"
+
+
 def test_b2500_meter_and_clock(device):
     d = device("HMA-1")
     d.feed(V2.format(vv=226))
@@ -223,6 +226,24 @@ def test_b2500_meter_and_clock(device):
     # 2026-01-01 00:05:30 at UTC+1; years from 1900, months from 0.
     assert d.set("button", "Sync Time") == "cd=8,wy=60,yy=125,mm=11,rr=31,hh=23,mn=5,ss=30"
     assert d.set("number", "Time Zone Offset", "62") == "cd=9,wy=60"
+
+
+@pytest.mark.parametrize(("device_type", "version"), [("HMG-50", 149), ("VNSE3-0", 150), ("VNSA-0", 150)])
+def test_venus_meter_mac_goes_with_the_reported_meter(device, device_type, version):
+    d = device(device_type)
+    status = VENUS.format(version=version)
+    d.feed(status + ",c_ratio=0,prc_d=3")
+    assert d.set("text", "Meter MAC", "AA:BB:CC:00:11:22") == "cd=18,meter=3,mac=aabbcc001122"
+    d.feed(status + ",c_ratio=0,prc_d=1")
+    assert d.set("text", "Meter MAC", "AABBCC001133") == ""  # a Shelly Pro 3EM gets zeros
+
+
+def test_old_venus_meter_mac_goes_with_the_chosen_meter(device):
+    d = device("HMG-50")
+    d.feed(VENUS.format(version=148) + ",prc_d=3")
+    assert d.set("text", "Meter MAC", "AABBCC001122") == ""
+    assert d.set("select", "Meter Type", "CT002") == "cd=18,meter=3,mac=aabbcc001122"
+    assert d.set("text", "Meter MAC", "AABBCC001133") == "cd=18,meter=3,mac=aabbcc001133"
 
 
 def test_b2500_old_hmj_firmware_is_offered_only_what_it_takes(device):

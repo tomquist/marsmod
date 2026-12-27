@@ -82,7 +82,9 @@ void AutoSensor::update(const Value &v) {
   if (v.is_text)
     return;
   if (this->has_state() && this->record().monotonic() && value < this->state) {
-    if (this->state - value <= this->record().hold())
+    // Jitter adds at most the last whole step (1 kWh after each kWh), so less
+    // than half is a counter that restarted.
+    if (this->state - value <= this->record().hold() && value * 2 >= this->state)
       return;
     if (!this->lower_once_) {  // one lower reading is a glitch, two are the daily reset
       this->lower_once_ = true;
@@ -318,8 +320,7 @@ void HameAuto::use_type_(std::string_view type) {
   this->foreign_ = this->shown_count_ != 0;
   if (!this->family_.select(TABLES, this->type_)) {
     ESP_LOGW(TAG, "Not a known type: no entities");
-    if (this->foreign_ && this->save_())
-      App.safe_reboot();
+    this->forget_ = this->foreign_;
   }
   this->status_.clear();
   this->overrides_.clear();
@@ -331,13 +332,20 @@ void HameAuto::use_type_(std::string_view type) {
   this->poll();
 }
 
+static constexpr uint32_t SAVE_RETRY_MS = 600000;
+
 void HameAuto::loop() {
   const uint32_t now = millis();
   if (now - this->last_detect_ms_ >= 1000) {
     this->last_detect_ms_ = now;
     this->detect_();
-    if (this->family_.valid())
+    if (this->save_failed_ && now - this->save_failed_ms_ < SAVE_RETRY_MS) {
+      // the flash may take it later
+    } else if (this->family_.valid()) {
       this->learn_loop_(now);
+    } else if (this->forget_ && this->save_()) {
+      App.safe_reboot();
+    }
   }
   if (!this->family_.valid())
     return;
@@ -445,6 +453,8 @@ void HameAuto::on_publish_(const std::string &topic, const std::string &payload)
       if (this->version_ != 0) {
         // Another device firmware: what does not exist in it any more goes.
         ESP_LOGI(TAG, "Device firmware %u.%u", static_cast<unsigned>(version / 10), static_cast<unsigned>(version % 10));
+        // Until that is known, no commands: the new one may take them differently.
+        this->outdated_ = this->shown_count_ != 0;
         this->learned_.clear();
         this->shown_for_type_ = false;
         this->first_status_ms_ = 0;
@@ -563,9 +573,13 @@ void HameAuto::learn_loop_(uint32_t now) {
       return;
   }
   this->restart_due_ = false;
-  this->changed_ = false;
-  if (!this->save_() || !other)
+  if (!this->save_())
     return;
+  this->changed_ = false;
+  if (!other) {
+    this->outdated_ = false;
+    return;
+  }
   ESP_LOGI(TAG, "%u entities for the %s: restarting to show them", static_cast<unsigned>(this->learned_.size()),
            this->type_.c_str());
   App.safe_reboot();
@@ -588,6 +602,8 @@ bool HameAuto::save_() {
                      std::equal(this->learned_.begin(), this->learned_.end(), save->ids);
   if (!saved)
     ESP_LOGE(TAG, "Could not save the entities");
+  this->save_failed_ = !saved;
+  this->save_failed_ms_ = millis();
   return saved;
 }
 
@@ -627,6 +643,10 @@ bool HameAuto::command(const Record &r, const char *tpl, const Value &value, con
   this->detect_();
   if (this->foreign_) {
     ESP_LOGW(TAG, "'%s' not sent: it is for another device", r.name());
+    return false;
+  }
+  if (this->outdated_) {
+    ESP_LOGW(TAG, "'%s' not sent: the device has another firmware, still checking what it takes", r.name());
     return false;
   }
   const char *key = expr_key(TABLES, r.expr());

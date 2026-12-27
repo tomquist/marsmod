@@ -105,7 +105,9 @@ for highest, types, when in [(11, "HMG", "v>=156"), (7, "HMG", "v>=149"), (7, "H
     d.select("Meter Type", val("prc_d" if known else "$meter", codes(dict(list(METERS.items())[: highest + 1]))),
              "cd=18,meter={value}{x}", icon="mdi:meter-electric", types=types,
              when=[*([when] if when else []), *(["?c_ratio"] if known else [])], always=not known, **OFF)
-meter_mac(d, "cd=18,meter={meter},mac={mac}", **OFF)
+for key, types, when in [("prc_d", "HMG", ["v>=149", "?c_ratio"]), ("prc_d", VNS, ["?c_ratio"]), ("$meter", "HMG", []),
+                         ("$meter", VNS, [])]:
+    meter_mac(d, "cd=18,meter={meter},mac={mac}", key=key, types=types, when=when, **OFF)
 d.select("Recharge Mode", val("dchrg_t", codes({"0": "Single Phase", "1": "Three Phase"}, default="Single Phase")),
          "cd=18,dchrg={value}", icon="mdi:flash")
 

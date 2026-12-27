@@ -211,5 +211,64 @@ int main() {
       CHECK(r.count("cd=11") == 0);
     });
   }
+  // It is tried again: the flash may recover.
+  for (const char *type : {"ZZZ-9", "HMG-50"}) {
+    start(type, type[0] == 'Z' ? "" : VENUS, [](Run &r) {
+      stub::flash_works = false;
+      r.until(300);
+      stub::flash_works = true;
+      r.until(1500);
+      CHECK(stub::rebooted);
+    });
+    learn("HMA-1", B2500);
+  }
+
+  // Another firmware: no commands until it is known what it takes.
+  start("HMA-1", B2500, [](Run &r) {
+    r.until(100);
+    the_button("Factory Reset")->press_action();
+    CHECK(r.count("cd=11") == 1);
+    r.status = std::string(B2500).replace(r.status.find("vv=226"), 6, "vv=227");
+    r.at.on_publish("hame_energy/HMA-1/device/0011/ctrl", r.status);
+    the_button("Factory Reset")->press_action();
+    CHECK(r.count("cd=11") == 1);
+    r.until(400);
+    CHECK(!stub::rebooted);  // the same entities
+    the_button("Factory Reset")->press_action();
+    CHECK(r.count("cd=11") == 2);
+  });
+
+  // The energy counters of an HME-4 read 1 kWh too high now and then, and
+  // start again from 0 with the meter.
+  const char *const METER = "pwr_a=1,pwr_b=1,pwr_c=1,pwr_t=3,cur_d=0,slv_n=0,ver_v=124,wif_s=2";
+  const auto energy = [](Run &r, const char *a) {
+    r.at.on_publish("hame_energy/HME-4/device/0011/ctrl", std::string("cd=32,kwh_a=") + a +
+                                                              ",kwh_b=0.00,kwh_c=0.00,n_kwh_a=0.00,n_kwh_b=0.00,n_kwh_c=0.00");
+  };
+  start("HME-4", METER, [&](Run &r) {
+    r.until(20);
+    energy(r, "0.50");
+    r.until(400);
+    CHECK(stub::rebooted);
+  });
+  start("HME-4", METER, [&](Run &r) {
+    r.until(20);
+    AutoSensor *sensor = the_sensor("Phase 1 Positive Energy");
+    CHECK(sensor != nullptr);
+    const auto reads = [&](const char *a, float expected) {
+      energy(r, a);
+      return std::abs(sensor->state - expected) < 1;
+    };
+    CHECK(reads("1.00", 1000));
+    CHECK(reads("2.01", 2010));  // too high
+    for (int i = 0; i < 5; i++)
+      CHECK(reads("1.02", 2010));  // not taken back: Home Assistant would count it twice
+    CHECK(reads("2.02", 2020));
+    CHECK(reads("0.00", 2020));  // once may be a glitch
+    CHECK(reads("0.00", 0));
+    CHECK(reads("0.50", 500));
+    CHECK(reads("0.00", 500));
+    CHECK(reads("0.10", 100));
+  });
   puts("ok");
 }

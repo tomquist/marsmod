@@ -95,4 +95,4 @@ class Tables:
 
     def close(self):
         self.p.stdin.close()
-        self.p.wait()
+        assert self.p.wait() == 0  # what the sanitizers found at the end

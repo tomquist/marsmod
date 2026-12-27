@@ -24,12 +24,12 @@ CT_TYPES = {
 }
 
 
-def meter_mac(message, command, case=MAC_LOWER, **kw):
+def meter_mac(message, command, case=MAC_LOWER, key="$meter", **kw):
     """The meter's MAC for a meter type select ({$mac} in its commands). The
     devices do not report it, so it is only kept here until a restart. After
-    the type was chosen here ($meter), a new MAC is sent with it, except to a
-    Shelly Pro 3EM (1), which gets zeros."""
-    command = command.format(meter="{$meter?0=0;2~99}", mac="{$mac}")
+    the type was chosen here ($meter) or reported (`key`), a new MAC is sent with
+    it, except to a Shelly Pro 3EM (1), which gets zeros."""
+    command = command.format(meter="{" + key + "?0=0;2~99}", mac="{$mac}")
     message.text("Meter MAC", val("$mac", case), f"[{command}]", pattern=MAC_PATTERN, max_length=17, always=True,
                  category="config", icon="mdi:network-outline", **kw)
 

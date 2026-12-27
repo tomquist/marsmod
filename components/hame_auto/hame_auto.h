@@ -228,6 +228,10 @@ class HameAuto : public Component {
   uint32_t shown_sum_{0};
   bool shown_for_type_{false};  ///< they were learned from this device
   bool foreign_{false};         ///< they were learned from another type of device
+  bool outdated_{false};        ///< they were learned from another firmware of the device
+  bool forget_{false};          ///< to be removed: this type has none
+  bool save_failed_{false};
+  uint32_t save_failed_ms_{0};
   bool changed_{false};
   uint32_t first_status_ms_{0};
   uint32_t changed_ms_{0};
