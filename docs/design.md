@@ -207,7 +207,8 @@ FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
   `+QVERSION:…\r\nOK\r\n`. Unsolicited output does: `\r\nready\r\n`,
   `\r\n+QHTTPGET: 0,200\r\n`, `\r\n+QMTOPEN: 0,-1\r\n`, `\r\n+QIOPEN: 1,0\r\n`,
   `\r\n+QIURC: …`, `\r\nCONNECT\r\n`. Exception: `+QSTASTAT:…\r\n` has none.
-  `+++` is answered with a bare `OK\r\n`.
+  `+++` is answered with a bare `OK\r\n`, after less than 20 ms of silence: a
+  B2500 V138.3 sends its next command after 80 ms.
 - **marsmod answers the same way.** An HMI microinverter never gets past
   `AT+QGETIP` if the answer starts with a CRLF. Bare answers have a catch that
   the stock module shares: an MCU loses an MQTT message, and with it a pending
@@ -263,6 +264,11 @@ FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
   - **Phone writes reach the UART as raw bytes, no URC**, ~45 ms later, in
     AT mode and in transparent mode alike, for ff01 and ff06. Even the CCCD
     write that enables notifications arrives as `01 00`.
+  - In Hame's builds `ff06` never reaches the UART (marsemu): it is a channel to
+    the module itself. Frames `AA <len> <type> <data> <sum>` switch P6/P7 (type
+    1) or set the UART speed (type 2); the answer is `AA 01 <result> <sum>` on
+    ff06. No app function is known to use it, and anyone in range could, so
+    marsmod does not have it. MCU updates (B2500, Jupiter) go over ff01.
   - `QBLEGATTSNTFY=ff02,6,<12 hex>` sends 6 binary bytes; without a length
     the argument goes out as text (`10_24_25_…`); a length with raw bytes
     (`ff02,3,abc`) → `ERROR`.

@@ -67,7 +67,10 @@ class AtEngine {
 
   static constexpr size_t MAX_LINE = 2048;
   static constexpr uint32_t DATA_TIMEOUT_MS = 5000;
-  static constexpr uint32_t PLUS_GUARD_MS = 500;
+  // The stock module needs less than 20 ms of silence after "+++". A B2500 sends
+  // its next command after 80 ms.
+  static constexpr uint32_t PLUS_GUARD_MS = 20;
+  static constexpr uint32_t PLUS_PART_MS = 500;  // for the rest of a "+++" that a slow loop() split
 
   void set_output(Output output) { this->output_ = std::move(output); }
   void set_line_logger(LineLogger logger) { this->logger_ = std::move(logger); }
@@ -143,6 +146,7 @@ class AtEngine {
   void dispatch_(AtCommand &cmd, const std::string &shown);
   void finish_data_();
   void flush_plus_();
+  void leave_on_plus_();
 
   Output output_;
   LineLogger logger_;
