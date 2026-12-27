@@ -75,8 +75,9 @@ differs per device. The B2500 comes first; the rest is §5.
     events. The repo ships a Go cloud emulator.
   - **MQTT:** `cd=221` (settings snapshot), `cd=206` (calibration) and
     `cd=222` (CT state) exist besides `cd=1`.
-  - **MCU OTA over BLE** (`ff06`) is protected only by a byte sum, so any BLE
-    client in range can reflash the MCU.
+  - **MCU OTA over BLE** is protected only by a byte sum, so any BLE client in
+    range can reflash the MCU. (It names `ff06`; in marsemu it goes over `ff01`,
+    see 3.2.)
 - **AstraMeter `docs/marstek-mqtt-http.md`**: the CT002/CT003 side of the same
   cloud: MQTT bring-up over AT, topic layout, and the `getDateInfo` reply
   format `_YYYY_MM_DD_hh_mm_ss_…`.
@@ -262,13 +263,17 @@ FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
   gets error 03. marsmod takes both.
   With the probe as the central (bleak, `--ble`):
   - **Phone writes reach the UART as raw bytes, no URC**, ~45 ms later, in
-    AT mode and in transparent mode alike, for ff01 and ff06. Even the CCCD
+    AT mode and in transparent mode alike, for ff01 and (this build) ff06. Even the CCCD
     write that enables notifications arrives as `01 00`.
   - In Hame's builds `ff06` never reaches the UART (marsemu): it is a channel to
     the module itself. Frames `AA <len> <type> <data> <sum>` switch P6/P7 (type
     1) or set the UART speed (type 2); the answer is `AA 01 <result> <sum>` on
     ff06. No app function is known to use it, and anyone in range could, so
-    marsmod does not have it. MCU updates (B2500, Jupiter) go over ff01.
+    marsmod answers every write with the stock module's refusal, `AA 01 02 03`,
+    and the MCU does not see it either. MCU updates (B2500, Jupiter) go over
+    ff01.
+  - `AT+QRST` ends the phone's connection, and there is no advertising until the
+    MCU has set Bluetooth up again, 3 s later (marsemu, CT002 and CT003).
   - `QBLEGATTSNTFY=ff02,6,<12 hex>` sends 6 binary bytes; without a length
     the argument goes out as text (`10_24_25_…`); a length with raw bytes
     (`ff02,3,abc`) → `ERROR`.
