@@ -113,14 +113,15 @@ void HameAtComponent::setup() {
 
 #ifdef USE_BK72XX_BLE_SERVER
   if (this->ble_ != nullptr) {
-    // Phone writes go to the MCU (the stock module makes all three
-    // characteristics writable); connection state is reported as +QBLESTAT.
+    // Phone writes go to the MCU, except those to ff06 (the stock module makes
+    // all three writable); connection state is reported as +QBLESTAT.
     for (uint16_t uuid : {0xFF01, 0xFF02, 0xFF06}) {
       auto *chr = this->ble_->get_characteristic(uuid);
       if (chr != nullptr)
         chr->add_on_write_callback([this, uuid](const std::vector<uint8_t> &v) {
           this->emulator_.ble_write(uuid, v);
-          this->phone_write_callbacks_.call(uuid, v);
+          if (uuid != 0xFF06)
+            this->phone_write_callbacks_.call(uuid, v);
         });
     }
     this->ble_->add_on_connection_callback([this](bool connected) { this->emulator_.ble_connected(connected); });
@@ -943,6 +944,15 @@ void HameAtComponent::ssl_cert_deleted(const std::string &kind) {
 void HameAtComponent::module_restart() {
   ESP_LOGI(TAG, "MCU restarted the module");
   this->ble_window_.restart();
+#ifdef USE_BK72XX_BLE_SERVER
+  if (this->ble_ != nullptr) {
+    // As with the stock module, a phone notices the restart, and finds the
+    // device again once the MCU has set Bluetooth up.
+    this->ble_active_ = false;
+    this->ble_->stop_advertising();
+    this->ble_->disconnect();
+  }
+#endif
   if (this->worker_started_)
     this->worker_.clear_session();
 }

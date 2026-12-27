@@ -285,12 +285,18 @@ void Fc41dEmulator::wifi_lost_() {
 
 void Fc41dEmulator::ble_write(uint16_t uuid, const std::vector<uint8_t> &data) {
   // The stock module forwards every peer write as raw bytes, no URC, ~45 ms
-  // later, in AT mode and in transparent mode alike, whatever the
-  // characteristic (ff01, ff06). (It also forwards the CCCD write that enables
-  // notifications, "01 00"; the B2500 ignores it, so that is not emulated.)
-  (void) uuid;
+  // later, in AT mode and in transparent mode alike. (It also forwards the CCCD
+  // write that enables notifications, "01 00"; the B2500 ignores it, so that is
+  // not emulated.)
   if (!this->ble_session_)
     this->ble_connected(true);
+  if (uuid == 0xFF06) {
+    // In Hame's builds a channel to the module itself, for two of its pins and
+    // the UART speed. Not offered here: the stock module's answer to a frame
+    // it does not take.
+    this->backend_->ble_notify(uuid, {0xAA, 0x01, 0x02, 0x03});
+    return;
+  }
   this->engine_.send_raw(data.data(), data.size());
 }
 

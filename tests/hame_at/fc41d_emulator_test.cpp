@@ -452,6 +452,13 @@ static void test_ble() {
   EXPECT_STR(h.out, "+QBLEMTU:<512>\r\n");
   EXPECT(h.emu.ble_session());
 
+  // ff06 is the module's own, as in Hame's builds.
+  h.out.clear();
+  h.emu.ble_write(0xFF06, {0x73, 0x06, 0x23, 0x03, 0x01, 0x54});
+  EXPECT_STR(h.out, "");
+  EXPECT_EQ(h.backend.notifications.back().first, 0xFF06);
+  EXPECT(h.backend.notifications.back().second == std::vector<uint8_t>({0xAA, 0x01, 0x02, 0x03}));
+
   // Hex payload.
   EXPECT_STR(h.cmd("AT+QBLEGATTSNTFY=ff02,6,730623030154"), "OK\r\n");
   EXPECT_EQ(h.backend.notifications.back().second.size(), 6u);
