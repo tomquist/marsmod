@@ -462,7 +462,7 @@ the app partition from the UF2, so the module's bootloader stays, and
 | `tools/fc41d_probe.py` | Runs the battery's AT command set against a module, stock or marsmod, and records the answers. `--ble` also tests the BLE path from this computer. |
 | `tools/fc41d_mcu_sim.py` | Plays a B2500's MCU on the module's UART. |
 | `tools/ble_spike_check.py` | Checks `examples/ble-spike.yaml` over Bluetooth: echo, timing, reconnects. |
-| `tools/b2500_ble_cmd.py` | Sends one B2500 BLE command, as the app does, and prints the replies. |
+| `tools/b2500_ble_cmd.py` | Sends one BLE command to a B2500 or a smart meter, as the app does, and prints the replies. Writes and listens the way the characteristics' properties ask for. |
 | `tools/gen_b2500_profiles.py` | Generates `devices/b2500-v2*.yaml`. |
 | `tools/fc41d-ble-flasher.html` | A Web Bluetooth page that flashes marsmod onto a stock B2500 module over the air (experimental; see below). |
 
