@@ -77,15 +77,20 @@ bk72xx_ble_server:
   id: ble_server
   name: Marstek          # replaced by the name the device sets (AT+QBLENAME)
   service_uuid: 0xFF00
+  # Hame's module only takes writes without response. With both, every app and
+  # tool gets through.
   characteristics:
     - uuid: 0xFF01
       write: true
+      write_no_response: true
       notify: true
     - uuid: 0xFF02
       write: true
+      write_no_response: true
       notify: true
     - uuid: 0xFF06
       write: true
+      write_no_response: true
       notify: true
 
 hame_at:

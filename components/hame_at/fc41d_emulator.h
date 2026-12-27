@@ -296,6 +296,7 @@ class Fc41dEmulator {
   uint32_t tran_last_ms_{0};
   bool ble_init_{false};
   bool ble_advertising_{false};
+  bool ble_stopped_{false};  // by the MCU
   bool ble_session_{false};
 
   // MQTT

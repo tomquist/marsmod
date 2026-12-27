@@ -76,6 +76,12 @@ uint16_t BK72xxBLEServer::on_notice_(BdkNotice notice, uint8_t conn_idx, uint16_
         chr->ccc_ = data[0] | (data[1] << 8);
       }
     }
+    // Up to 512 bytes: in several events, to keep those small.
+    while (data != nullptr && len > sizeof(GattsEvent::data)) {
+      this->on_notice_(notice, conn_idx, att_idx, data, sizeof(GattsEvent::data), value16, read_buf, read_cap);
+      data += sizeof(GattsEvent::data);
+      len -= sizeof(GattsEvent::data);
+    }
   }
 
   GattsEvent *ev = this->pool_.allocate();

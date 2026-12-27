@@ -251,10 +251,14 @@ FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
   prompt form with a destination (`QISEND=1,5,"<ip>",<port>`) → `ERROR`.
   `QISTATE?` → `+QISTATE: 1,"UDP SERVICE","<own ip>",0,12345,2`.
 - **BLE.** `QBLESTAT` → `NOINIT` / `ADVERTISING` / `CONNECTED` /
-  `DISCONNECTED`; `QBLEADVSTART` takes 150–380 ms. A phone connecting:
+  `DISCONNECTED` / `NOADVERTISING` (after `QBLEADVSTOP`; a Venus or Jupiter
+  with Bluetooth turned off in the app relies on it); `QBLEADVSTART` takes 150–380 ms. A phone connecting:
   `+QBLESTAT:CONNECTED\r\n`, then `+QBLEMTU:<512>\r\n` 65 ms later (no
   leading CRLF on either, brackets literal). `QBLEGATTSCHAR` makes every
   characteristic **write + notify** (no read, no write-without-response).
+  That is Quectel's generic build. Hame's builds (seven images in marsemu) are
+  the opposite: **write-without-response + notify**, and a write with response
+  gets error 03. marsmod takes both.
   With the probe as the central (bleak, `--ble`):
   - **Phone writes reach the UART as raw bytes, no URC**, ~45 ms later, in
     AT mode and in transparent mode alike, for ff01 and ff06. Even the CCCD

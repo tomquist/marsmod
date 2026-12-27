@@ -106,7 +106,7 @@ void Fc41dEmulator::reset_state_() {
   this->mqtt_opened_ = false;
   this->mqtt_hints_ = 0;
   this->net_used_ms_ = 0;
-  this->ble_init_ = this->ble_advertising_ = false;
+  this->ble_init_ = this->ble_advertising_ = this->ble_stopped_ = false;
   if (this->engine_.get_mode() == AtEngine::Mode::TRANSPARENT)
     this->engine_.exit_transparent();
   this->tran_buf_.clear();
@@ -299,7 +299,7 @@ void Fc41dEmulator::ble_connected(bool connected) {
     return;
   this->ble_session_ = connected;
   if (connected) {
-    this->ble_advertising_ = false;
+    // Still advertising to the MCU: it goes on by itself after the connection.
     this->ble_mtu_ = 23;
     // Stock module: no leading CRLF; "+QBLEMTU:<512>" follows once the
     // central has negotiated (see ble_mtu()).
@@ -592,7 +592,7 @@ void Fc41dEmulator::register_handlers_() {
       return;
     }
     this->ble_init_ = true;
-    this->ble_restored_ = false;
+    this->ble_restored_ = this->ble_stopped_ = false;
     e.ok();
   });
   e.on("QBLEADDR", [this](AtEngine &e, const AtCommand &) {
@@ -629,12 +629,22 @@ void Fc41dEmulator::register_handlers_() {
   e.on("QBLEADVSTART", [this](AtEngine &e, const AtCommand &) {
     e.ok();
     this->ble_advertising_ = true;
-    this->ble_restored_ = false;
+    this->ble_restored_ = this->ble_stopped_ = false;
     this->backend_->ble_advertise(this->ble_name_, this->ble_service_, this->ble_chars_);
   });
   e.on("QBLEADVSTOP", [this](AtEngine &e, const AtCommand &) {
+    if (this->ble_session_) {
+      e.error();  // stock module
+      return;
+    }
     e.ok();
     this->ble_advertising_ = this->ble_restored_ = false;
+    this->ble_stopped_ = true;
+    this->backend_->ble_stop_advertising();
+  });
+  e.on("QBLEDEINIT", [this](AtEngine &e, const AtCommand &) {
+    e.ok();
+    this->ble_init_ = this->ble_advertising_ = this->ble_restored_ = this->ble_stopped_ = false;
     this->backend_->ble_stop_advertising();
   });
   // The stock module enters transparent mode at once, connected or not: it
@@ -680,6 +690,9 @@ void Fc41dEmulator::register_handlers_() {
   e.on("QBLESTAT", [this](AtEngine &e, const AtCommand &) {
     const char *st = this->ble_session_ ? "CONNECTED"
                      : this->ble_advertising_ ? "ADVERTISING"
+                     // With "INIT" a device whose Bluetooth was turned off in
+                     // the app sets it up and advertises again.
+                     : this->ble_stopped_ ? "NOADVERTISING"
                      : this->ble_init_ ? "INIT"
                                        : "NOINIT";
     e.send_bare_line(std::string("+QBLESTAT:") + st);

@@ -506,6 +506,22 @@ static void test_ble() {
   EXPECT_STR(h.out, "+QBLESTAT:DISCONNECTED\r\n");
   // Stock module: no central, no notification.
   EXPECT_STR(h.cmd("AT+QBLEGATTSNTFY=ff02,6,730623030154"), "ERROR\r\n");
+  // It advertises again by itself.
+  EXPECT_STR(h.cmd("AT+QBLESTAT"), "+QBLESTAT:ADVERTISING\r\nOK\r\n");
+
+  // Bluetooth turned off in the app: not INIT, or the MCU sets it up again.
+  h.emu.ble_connected(true);
+  EXPECT_STR(h.cmd("AT+QBLEADVSTOP"), "ERROR\r\n");
+  h.emu.ble_connected(false);
+  EXPECT_STR(h.cmd("AT+QBLEADVSTOP"), "OK\r\n");
+  EXPECT_STR(h.backend.adv_name, "");
+  EXPECT_STR(h.cmd("AT+QBLESTAT"), "+QBLESTAT:NOADVERTISING\r\nOK\r\n");
+  h.cmd("AT+QBLEADVSTART");
+  EXPECT_STR(h.backend.adv_name, "HMA-1_EEFF");
+  EXPECT_STR(h.cmd("AT+QBLESTAT"), "+QBLESTAT:ADVERTISING\r\nOK\r\n");
+  h.cmd("AT+QBLEDEINIT");
+  EXPECT_STR(h.backend.adv_name, "");
+  EXPECT_STR(h.cmd("AT+QBLESTAT"), "+QBLESTAT:NOINIT\r\nOK\r\n");
 }
 
 static void test_mqtt() {
