@@ -56,7 +56,7 @@ def status(d):
             d.binary_sensor(f"{pack} Battery {flag}", val(key, bit(base + i)), device_class=device_class,
                             disabled=hidden)
 
-    d.button("Refresh", "cd=1", icon="mdi:refresh", disabled=True)
+    d.button("Refresh", d.poll, icon="mdi:refresh", disabled=True)
     d.button("Restart", "cd=10", icon="mdi:restart", disabled=True)
     d.button("Factory Reset", "cd=11", icon="mdi:delete-forever", disabled=True)
 
@@ -84,9 +84,15 @@ v1 = V1.message("data", poll="cd=1", requires=RUNTIME)
 status(v1)
 # Commands: the codes that do not write the battery's flash (17 for 3, ...), as
 # in hm2mqtt. The threshold and the outputs have none.
-v1.select("Charging Mode", val("cs", codes({"0": "PV2 Pass Through", "1": "Fully Charge Then Discharge"})),
-          "cd=17,md={value}")
-v1.number("Discharge Depth", val("do"), "cd=19,md={value}", 0, 100, unit="%", icon="mdi:battery-arrow-down")
+# Firmware up to 140 ignores them. The new ones come first: an entity that was
+# learned before there were two keeps the first.
+V1_NEW = {"when": "v>=141"}
+for mode, limit in [(17, V1_NEW), (3, {})]:
+    v1.select("Charging Mode", val("cs", codes({"0": "PV2 Pass Through", "1": "Fully Charge Then Discharge"})),
+              f"cd={mode},md={{value}}", **limit)
+for depth, limit in [(19, V1_NEW), (5, {})]:
+    v1.number("Discharge Depth", val("do"), f"cd={depth},md={{value}}", 0, 100, unit="%",
+              icon="mdi:battery-arrow-down", **limit)
 v1.number("Battery Output Threshold", val("lv"), "cd=6,md={value}", 0, 800, unit="W", device_class="power")
 for n in (1, 2):  # v1 has no such code for the outputs
     v1.switch(f"Output {n} Enabled", val("cd", bit(0, 2), bit(n - 1)), "cd=4,md={value}", icon="mdi:power-socket")
@@ -94,7 +100,8 @@ cells(V1)
 calibration(V1)
 
 V2 = Family("B2500 v2/v3", types=["HMA", "HMF", "HMK", "HMJ"], version="vv")
-v2 = V2.message("data", poll="cd=1", requires=RUNTIME)
+# HMJ firmware up to 108 only answers with the zero.
+v2 = V2.message("data", poll="cd=01", requires=RUNTIME)
 status(v2)
 # lv is not a setting on v2: it is the current output setpoint (out1 + out2).
 v2.sensor("Battery Output Threshold", val("lv"), unit="W", device_class="power")
@@ -118,15 +125,22 @@ v2.text_sensor("CT Status", val("c1", codes({
 }, default="Not in diagnosis")))
 v2.text_sensor("CT Type", val("ct_t", codes(CT_TYPES, default="None")), disabled=True)
 
-v2.number("Discharge Depth", val("do"), "cd=19,md={value}", 0, 100, unit="%", icon="mdi:battery-arrow-down")
-v2.select("Charging Mode", val("cs", codes({
-    "0": "Simultaneous Charging/Discharging", "1": "Fully Charge Then Discharge"})), "cd=17,md={value}")
+# Older firmware ignores the codes that do not write the flash (200.5 takes both).
+NEW = {"when": ["HMJ:v>=110", "HMA/HMF/HMK:v>=215"]}
+for depth, limit in [(19, NEW), (5, {})]:
+    v2.number("Discharge Depth", val("do"), f"cd={depth},md={{value}}", 0, 100, unit="%",
+              icon="mdi:battery-arrow-down", **limit)
+for mode, limit in [(17, NEW), (3, {})]:
+    v2.select("Charging Mode", val("cs", codes({
+        "0": "Simultaneous Charging/Discharging", "1": "Fully Charge Then Discharge"})), f"cd={mode},md={{value}}",
+              **limit)
+for adaptive, limit in [(18, NEW), (4, {})]:
+    v2.switch("Adaptive Mode", val("md", bit(0)), f"cd={adaptive},md={{value}}", icon="mdi:auto-fix", **limit)
 # HMJ firmware up to 110 cannot be set to Phase 1 (it starts a detection).
 PHASES = {"1": "Phase 2", "2": "Phase 3", "3": "All Phases", "255": "Auto-detect"}
 v2.select("CT Connected Phase", val("c0", codes({"0": ("Phase 1", "!"), **PHASES})), "cd=22,md={value}", types="HMJ",
           when="v<111")
 v2.select("CT Connected Phase", val("c0", codes({"0": "Phase 1", **PHASES})), "cd=22,md={value}")
-v2.switch("Adaptive Mode", val("md", bit(0)), "cd=18,md={value}", icon="mdi:auto-fix")
 # tc_dis=0 means feed-in on.
 v2.switch("Surplus Feed-in", val("tc_dis", eq("0", "1")), "cd=31,touchuan_disa={value}", icon="mdi:transfer",
           when=["HMJ:v>=108", "HMA/HMF/HMK:v>=226"])
@@ -157,12 +171,19 @@ v2.number("Time Zone Offset", val("$wy"), "cd=9,wy={value}", -720, 720, step=10,
 # with cd=20 listing every period as aN/bN/eN/vN. md=0 applies it and turns
 # adaptive mode off. Periods the device does not report are left out.
 PERIOD = "a{0}={{d{0}}},b{0}={{e{0}}},e{0}={{f{0}}},v{0}={{h{0}}}"
-SCHEDULE = "cd=20,md=0" + "".join("[," + PERIOD.format(n) + "]" for n in range(1, 6))
+SCHEDULE = ",md=0" + "".join("[," + PERIOD.format(n) + "]" for n in range(1, 6))
+SCHEDULES = [("cd=20" + SCHEDULE, NEW), ("cd=7" + SCHEDULE, {})]
 for n in range(1, 6):
-    v2.switch(f"Time Period {n} Enabled", val(f"d{n}", bit(0)), SCHEDULE, icon="mdi:clock-time-four-outline")
-    v2.text(f"Time Period {n} Start Time", val(f"e{n}", TIME), SCHEDULE, pattern=TIME_PATTERN, max_length=5)
-    v2.text(f"Time Period {n} End Time", val(f"f{n}", TIME), SCHEDULE, pattern=TIME_PATTERN, max_length=5)
-    v2.number(f"Time Period {n} Output Value", val(f"h{n}"), SCHEDULE, 0, 800, unit="W")
+    for command, limit in SCHEDULES:
+        v2.switch(f"Time Period {n} Enabled", val(f"d{n}", bit(0)), command, icon="mdi:clock-time-four-outline",
+                  **limit)
+    for command, limit in SCHEDULES:
+        v2.text(f"Time Period {n} Start Time", val(f"e{n}", TIME), command, pattern=TIME_PATTERN, max_length=5,
+                **limit)
+    for command, limit in SCHEDULES:
+        v2.text(f"Time Period {n} End Time", val(f"f{n}", TIME), command, pattern=TIME_PATTERN, max_length=5, **limit)
+    for command, limit in SCHEDULES:
+        v2.number(f"Time Period {n} Output Value", val(f"h{n}"), command, 0, 800, unit="W", **limit)
 
 # Firmware HMJ >= 102, others >= 224.3; older ones ignore the request.
 diagnosis = V2.message("ct_diagnosis", poll="cd=28", interval=300, requires=["dchrg_t", "seq_s"], excludes=["pe"],

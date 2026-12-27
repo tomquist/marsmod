@@ -225,7 +225,7 @@ def main():
                               "unit_of_measurement": "W"}))
 
     buttons = [
-        entity("button", "Refresh", {"command": "cd=1", "icon": "mdi:refresh", "disabled_by_default": True}),
+        entity("button", "Refresh", {"command": "cd=01", "icon": "mdi:refresh", "disabled_by_default": True}),
         entity("button", "Restart", {"command": "cd=10", "icon": "mdi:restart", "disabled_by_default": True}),
         entity("button", "Factory Reset", {"command": "cd=11", "icon": "mdi:delete-forever",
                "disabled_by_default": True}),
@@ -252,7 +252,7 @@ hame_device:
     messages:
       - name: runtime
         required_keys: [pe, kn, do, p1, p2, w1, w2, vv, o1, o2, g1, g2]
-        poll: "cd=1"
+        poll: "cd=01"
         interval: 60s
       # CT diagnosis, firmware HMJ >= 102, others > 224 (older ones ignore it).
       - name: ct_diagnosis

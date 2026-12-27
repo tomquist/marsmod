@@ -183,6 +183,8 @@ struct HameAtComponent {
   void add_on_mcu_publish_callback(decltype(on_publish) &&cb) { on_publish = cb; }
   void add_on_ble_write_callback(decltype(on_ble_write) &&cb) { on_ble_write = cb; }
   const std::vector<std::string> &mcu_topics() const { return topics; }
+  bool phone{false};
+  bool ble_session() const { return phone; }
   bool mcu_ready() const { return !topics.empty(); }
   bool send_to_mcu(const std::string &payload) {
     sent.push_back(payload);

@@ -1,5 +1,7 @@
 """Venus C/E (HMG), Venus E 3.0 (VNSE3), Venus A (VNSA) and Venus D (VNSD).
 
+Venus A firmware 150.8 calls itself VEPRO.
+
 dev_n is the control firmware; point releases have four digits (1492 = 149.2).
 """
 
@@ -19,7 +21,7 @@ VERSION = {"icon": "mdi:information"}
 MILLIVOLT = {**VOLTAGE, "unit": "mV", "decimals": 0}
 TENTHS = {**TEMPERATURE, "decimals": 1}
 
-VENUS = Family("Venus", types=["HMG", *VNS], version="dev_n", point_releases=True)
+VENUS = Family("Venus", types=["HMG", *VNS], version="dev_n", point_releases=True, aliases={"VEPRO": "VNSA"})
 d = VENUS.message("data", poll="cd=1", requires=["cel_p", "cel_c", "dev_n", "wor_m"])
 
 d.sensor("Battery Capacity", val("cel_p", mul(10)), unit="Wh", device_class="energy_storage",

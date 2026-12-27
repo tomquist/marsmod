@@ -231,6 +231,8 @@ class HameAuto : public Component {
   bool changed_{false};
   uint32_t first_status_ms_{0};
   uint32_t changed_ms_{0};
+  bool restart_due_{false};  // but a phone is connected
+  uint32_t restart_due_ms_{0};
 
   int awaiting_{-1};
   uint32_t next_send_ms_{0};

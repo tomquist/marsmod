@@ -360,6 +360,8 @@ static constexpr uint32_t ANSWER_WAIT_MS = 2500;
 static constexpr uint32_t POLL_SPACING_MS = 300;
 static constexpr uint32_t RETRY_MS = 3000;
 static constexpr uint32_t POLL_AFTER_COMMAND_MS = 1500;
+// A phone puts off the restart after learning only so long.
+static constexpr uint32_t BLE_WAIT_MS = 180000;
 // Commands that keep coming (a controller that sets the power every second)
 // put off the next request only so long.
 static constexpr uint32_t MAX_POSTPONE_MS = 10000;
@@ -550,6 +552,17 @@ void HameAuto::learn_loop_(uint32_t now) {
   // Not in the middle of something the device does with the module.
   if (other && !this->at_->mcu_ready())
     return;
+  // Nor while the app sets up the Wi-Fi, but not for ever: a home automation
+  // may keep its Bluetooth connection.
+  if (other && this->at_->ble_session()) {
+    if (!this->restart_due_) {
+      this->restart_due_ = true;
+      this->restart_due_ms_ = now;
+    }
+    if (now - this->restart_due_ms_ < BLE_WAIT_MS)
+      return;
+  }
+  this->restart_due_ = false;
   this->changed_ = false;
   if (!this->save_() || !other)
     return;

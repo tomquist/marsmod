@@ -22,7 +22,7 @@ hame_device:
     messages:
       - name: runtime
         required_keys: [pe, kn, do, p1, p2, w1, w2, vv, o1, o2, g1, g2]
-        poll: "cd=1"
+        poll: "cd=01"
         interval: 60s
       # CT diagnosis, firmware HMJ >= 102, others > 224 (older ones ignore it).
       - name: ct_diagnosis
@@ -793,7 +793,7 @@ button:
   - platform: hame_device
     hame_device_id: ${device}
     name: "Refresh"
-    command: "cd=1"
+    command: "cd=01"
     icon: "mdi:refresh"
     disabled_by_default: true
 

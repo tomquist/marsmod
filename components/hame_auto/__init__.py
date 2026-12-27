@@ -45,7 +45,7 @@ def _check_families(config):
     """`type` and `extras` have to be in the families that are built in."""
     families = load_families(config[CONF_FAMILIES])
     if value := config.get(CONF_TYPE):
-        known = [t.upper() for f in families for t in f.types]
+        known = [t.upper() for f in families for t in (*f.types, *f.aliases)]
         if value not in known and value.rsplit("-", 1)[0] not in known:
             raise cv.Invalid(
                 f"'{value}' is not a device type of the selected families ({', '.join(known)}, each with a suffix "

@@ -24,6 +24,7 @@ using namespace esphome::hame_auto;
 static const char *const B2500 =
     "p1=1,p2=0,w1=12,w2=30,pe=55,vv=226,sv=3,cs=0,cd=0,am=0,o1=1,o2=0,do=85,lv=200,cj=0,kn=1232,g1=100,g2=99,b1=0,"
     "b2=0,md=0,d1=1,e1=0:0,f1=23:59,h1=200,tc_dis=1,tl=20,th=21,ws=-55,c0=255,c1=0,m0=65535,m1=12";
+static std::string more(const char *status) { return std::string(status) + ",a1=54,a2=53"; }
 static const char *const VENUS =
     "tot_i=100,tot_o=90,ele_d=1,ele_m=2,grd_d=1,grd_m=2,cel_p=512,cel_c=55,dev_n=155,bms_v=1,wor_m=1,set_v=0,"
     "mdp_w=2500,mcp_w=2500,cts_m=0,bac_u=0,wif_s=60,grd_o=0,cel_s=1,grd_t=1,dod=88,tim_0=0|0|0|0|0|0|0";
@@ -45,14 +46,15 @@ struct Run {
     this->hub.setup();
   }
   /// Until `seconds` after the start, or the restart. The device connects
-  /// after 3 s and answers cd=1 only.
+  /// after 3 s and answers cd=1 or cd=01 only.
   void until(uint32_t seconds) {
     for (; stub::now_ms < seconds * 1000 && !stub::rebooted; stub::now_ms += 20) {
       if (stub::now_ms == 3000)
         this->at.topics = {"hame_energy/" + this->type + "/App/0011/ctrl"};
       this->hub.loop();
       for (; this->seen < this->at.sent.size(); this->seen++) {
-        if (this->at.sent[this->seen] == "cd=1" && !this->status.empty())
+        const std::string &sent = this->at.sent[this->seen];
+        if ((sent == "cd=1" || sent == "cd=01") && !this->status.empty())
           this->at.on_publish("hame_energy/" + this->type + "/device/0011/ctrl", this->status);
       }
     }
@@ -125,24 +127,24 @@ int main() {
     CHECK(!stub::rebooted);
     CHECK(the_sensor("Battery Percentage") != nullptr && the_sensor("Battery Percentage")->state == 55);
     CHECK(r.model.state == "B2500 v2/v3 (HMA-1)");
-    CHECK(r.count("cd=1") >= 24);
+    CHECK(r.count("cd=01") >= 24);
   });
 
   // A controller that sets a value every second does not stop the polling.
   start("HMA-1", B2500, [](Run &r) {
     r.until(20);
-    const int before = r.count("cd=1");
+    const int before = r.count("cd=01");
     for (uint32_t s = 20; s < 320; s++) {
       the_number("Discharge Depth")->control(10 + s % 80);
       r.until(s + 1);
     }
-    const int polls = r.count("cd=1") - before;
+    const int polls = r.count("cd=01") - before;
     CHECK(polls >= 20 && polls <= 100);
     // The last value is read back, not only a minute later.
     the_number("Discharge Depth")->control(50);
-    const int last = r.count("cd=1");
+    const int last = r.count("cd=01");
     r.until(330);
-    CHECK(r.count("cd=1") > last);
+    CHECK(r.count("cd=01") > last);
   });
 
   // In a Venus, the B2500's buttons send nothing (cd=11 is another command
@@ -174,6 +176,27 @@ int main() {
   start("ZZZ-9", "", [](Run &r) {
     r.until(100);
     CHECK(!stub::rebooted && r.model.state == "ZZZ-9 (not supported)" && the_button("Factory Reset") == nullptr);
+  });
+
+  // Not while a phone is connected, but not for ever.
+  start("HMG-50", VENUS, [](Run &r) {
+    r.at.phone = true;
+    r.until(150);
+    CHECK(!stub::rebooted);
+    r.until(400);
+    CHECK(stub::rebooted);
+  });
+
+  // The same when a shown device reports something more.
+  learn("HMF-1", B2500);
+  start("HMF-1", more(B2500).c_str(), [](Run &r) {
+    r.until(500);
+    CHECK(!stub::rebooted);
+    r.at.phone = true;
+    r.until(750);
+    CHECK(!stub::rebooted);
+    r.until(900);
+    CHECK(stub::rebooted);
   });
 
   // With a flash that does not take anything: no endless restarts, and still

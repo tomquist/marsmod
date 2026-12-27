@@ -216,13 +216,15 @@ class Message:
 
 
 class Family:
-    def __init__(self, name, types, version="", point_releases=False):
+    def __init__(self, name, types, version="", point_releases=False, aliases=None):
         """`types`: as in the MQTT topic, with ("HME-4") or without ("HMG")
         the suffix; at most 8. `version`: the key of the firmware version;
-        `point_releases`: four digits are a point release (1581 = 158.1)."""
+        `point_releases`: four digits are a point release (1581 = 158.1).
+        `aliases`: other names of a type, {"VEPRO": "VNSA"}."""
         if len(types) > 8:
             raise ValueError(f"{name}: at most 8 types")
         self.name, self.types, self.version, self.point_releases = name, list(types), version, point_releases
+        self.aliases = aliases or {}
         self.messages: list[Message] = []
 
     def message(self, name, poll="", requires=(), excludes=(), interval=60, key_count=0, when=(), types=(),
@@ -332,6 +334,7 @@ def pack(families, groups=(), device_class=lambda s: 0, unit=lambda s: 0, icon=l
 
         consts, ranges, shared = [0.0], [], {}
         types = [(t, i, 1 << n) for i, (f, _) in enumerate(families) for n, t in enumerate(f.types)]
+        types += [(a, i, f.mask([t])) for i, (f, _) in enumerate(families) for a, t in f.aliases.items()]
         code = bytearray([len(types)]) + bytearray(5 * len(types))
 
         def place(raw):

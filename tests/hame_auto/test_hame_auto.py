@@ -67,6 +67,16 @@ def test_full_type_wins_and_case_does_not_matter(tmp_path):
     d.close()
 
 
+def test_a_type_can_have_another_name(tmp_path):
+    f = table.Family("Test", types=["AAA", "BBB"], version="v", aliases={"CCC": "BBB"})
+    m = f.message("data", poll="cd=1", requires=["v"])
+    m.sensor("A", table.val("a"), types=["AAA"])
+    m.sensor("B", table.val("a"), types=["BBB"])
+    d = run(tmp_path, f, "ccc-0")
+    assert set(d.feed("v=1,a=1")["entities"]) == {"sensor/B"}
+    d.close()
+
+
 def test_only_reported_keys_have_entities(tmp_path):
     f, m = small()
     m.sensor("A", table.val("a"))
@@ -243,6 +253,36 @@ def test_b2500_v1_commands(device):
     assert d.set("switch", "Output 2 Enabled", "ON") == "cd=4,md=3"
     assert d.set("switch", "Output 1 Enabled", "OFF") == "cd=4,md=2"
     assert d.set("number", "Battery Output Threshold", "300") == "cd=6,md=300"
+
+
+@pytest.mark.parametrize("device_type,version,old", [
+    ("HMB-1", 140, True), ("HMB-1", 141, False), ("HMA-1", 214, True), ("HMK-1", 215, False), ("HMJ-1", 108, True),
+    ("HMJ-1", 110, False)])
+def test_old_b2500_firmware_gets_the_old_codes(device, device_type, version, old):
+    d = device(device_type)
+    d.feed(V2.format(vv=version))
+    assert d.set("select", "Charging Mode", "Fully Charge Then Discharge") == f"cd={3 if old else 17},md=1"
+    assert d.set("number", "Discharge Depth", "80") == f"cd={5 if old else 19},md=80"
+    if device_type != "HMB-1":
+        assert d.set("switch", "Adaptive Mode", "ON") == f"cd={4 if old else 18},md=1"
+        assert d.set("number", "Time Period 1 Output Value", "300").startswith(f"cd={7 if old else 20},md=0,a1=")
+
+
+def test_entities_saved_before_the_old_codes_keep_theirs():
+    """A module that learned them with one code shows the first alternative
+    after its update, until it has learned again."""
+    for family in FAMILIES:
+        first = {}
+        for m in family.messages:
+            for e in m.entities:
+                first.setdefault((e.kind, e.name), e.command)
+        if family.name.startswith("B2500"):
+            commands = {name: command for (_, name), command in first.items()}
+            assert commands["Discharge Depth"] == "cd=19,md={value}"
+            assert commands["Charging Mode"] == "cd=17,md={value}"
+            if "HMA" in family.types:
+                assert commands["Adaptive Mode"] == "cd=18,md={value}"
+                assert commands["Time Period 1 Enabled"].startswith("cd=20,")
 
 
 def test_only_a_b2500_is_asked_with_cd28(device):
