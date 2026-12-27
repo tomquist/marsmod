@@ -1,8 +1,8 @@
 name: Release
 
-# Builds the generic B2500 image and attaches it to the release, so the URL
+# Builds the image for all devices and attaches it to the release, so the URL
 # baked into tools/fc41d-ble-flasher.html
-# (…/releases/latest/download/b2500-generic.ota.rbl) resolves.
+# (…/releases/latest/download/marsmod.ota.rbl) resolves.
 
 on:
   push:
@@ -28,14 +28,16 @@ jobs:
         run: pip install esphome
 
       - name: Build the generic image
-        run: esphome compile examples/b2500-generic.yaml
+        run: esphome compile examples/marsmod.yaml
 
       - name: Collect the OTA image
         run: |
-          src="$(find examples/.esphome/build/b2500-generic -name 'image_*_app.ota.rbl' | head -1)"
+          src="$(find examples/.esphome/build/marsmod -name 'image_*_app.ota.rbl' | head -1)"
           test -n "$src"
-          cp "$src" b2500-generic.ota.rbl
-          ls -l b2500-generic.ota.rbl
+          cp "$src" marsmod.ota.rbl
+          size="$(stat -c %s marsmod.ota.rbl)"
+          echo "$size bytes of 679936 (the download partition)"
+          test "$size" -le 679936
 
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
@@ -43,11 +45,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
-          gh release create "$tag" --title "$tag" --notes "marsmod $tag" b2500-generic.ota.rbl \
-            || gh release upload "$tag" b2500-generic.ota.rbl --clobber
+          gh release create "$tag" --title "$tag" --notes "marsmod $tag" marsmod.ota.rbl \
+            || gh release upload "$tag" marsmod.ota.rbl --clobber
 
       - name: Upload as a workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: b2500-generic-ota-rbl
-          path: b2500-generic.ota.rbl
+          name: marsmod-ota-rbl
+          path: marsmod.ota.rbl

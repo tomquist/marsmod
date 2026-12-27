@@ -34,8 +34,9 @@ jobs:
     strategy:
       matrix:
         example:
+          - marsmod
+          - marsmod-module
           - b2500-module
-          - b2500-generic
           - ble-spike
       fail-fast: false
     steps:
@@ -51,3 +52,12 @@ jobs:
         with:
           yaml-file: examples/${{ matrix.example }}.yaml
           version: latest
+
+      # An update is written to a smaller partition than the app's, packed.
+      - name: Check the size of the update file
+        run: |
+          image="$(find examples -name 'image_*_app.ota.rbl' | head -1)"
+          test -n "$image"
+          size="$(stat -c %s "$image")"
+          echo "$size of 679936 bytes"
+          test "$size" -le 679936

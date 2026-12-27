@@ -202,6 +202,12 @@ void AtEngine::exit_transparent() {
     cb();
 }
 
+void AtEngine::leave_on_plus_() {
+  this->plus_buf_.clear();
+  this->exit_transparent();
+  this->ok();
+}
+
 void AtEngine::flush_plus_() {
   if (!this->plus_buf_.empty() && this->sink_)
     this->sink_(reinterpret_cast<const uint8_t *>(this->plus_buf_.data()), this->plus_buf_.size());
@@ -237,18 +243,21 @@ void AtEngine::poll(uint32_t now_ms) {
       this->logger_(true, "<incomplete> " + this->rx_.substr(0, 64));
     this->rx_.clear();
   }
-  if (this->mode_ == Mode::TRANSPARENT && !this->plus_buf_.empty() && now_ms - this->plus_since_ >= PLUS_GUARD_MS) {
+  if (this->mode_ == Mode::TRANSPARENT && !this->plus_buf_.empty()) {
+    const uint32_t waited = now_ms - this->plus_since_;
     if (this->plus_buf_ == "+++") {
-      this->plus_buf_.clear();
-      this->exit_transparent();
-      this->ok();
-    } else {
+      if (waited >= PLUS_GUARD_MS)
+        this->leave_on_plus_();
+    } else if (waited >= PLUS_PART_MS) {
       this->flush_plus_();  // a lone "+" or "++" was data after all
     }
   }
 }
 
 void AtEngine::feed(const uint8_t *data, size_t len, uint32_t now_ms) {
+  // The silence after "+++" may have passed since the last poll().
+  if (this->mode_ == Mode::TRANSPARENT && this->plus_buf_ == "+++" && now_ms - this->plus_since_ >= PLUS_GUARD_MS)
+    this->leave_on_plus_();
   this->last_rx_ms_ = now_ms;
   this->rx_.append(reinterpret_cast<const char *>(data), len);
   this->burst_start_ = true;
@@ -305,12 +314,18 @@ void AtEngine::process_() {
         // burst until the guard time has passed; anything else flushes it.
         std::string chunk;
         chunk.swap(this->rx_);
-        for (char ch : chunk) {
+        for (size_t i = 0; i < chunk.size(); i++) {
+          const char ch = chunk[i];
+          if (this->plus_buf_ == "+++" && chunk.compare(i, 3, "AT+") == 0) {
+            // loop() was too slow to see the silence between them.
+            this->rx_ = chunk.substr(i);
+            this->leave_on_plus_();
+            break;
+          }
           bool start = this->burst_start_;
           this->burst_start_ = false;
           if (ch == '+' && this->plus_buf_.size() < 3 && (!this->plus_buf_.empty() || start)) {
-            if (this->plus_buf_.empty())
-              this->plus_since_ = this->last_rx_ms_;
+            this->plus_since_ = this->last_rx_ms_;
             this->plus_buf_.push_back('+');
             continue;
           }
@@ -319,7 +334,9 @@ void AtEngine::process_() {
           if (this->sink_)
             this->sink_(&c, 1);
         }
-        return;
+        if (this->mode_ == Mode::TRANSPARENT)
+          return;
+        break;
       }
       case Mode::LINE:
         if (!this->line_step_())
@@ -500,6 +517,7 @@ void AtEngine::handle_line_(const std::string &line) {
 }
 
 void AtEngine::dispatch_(AtCommand &cmd, const std::string &shown) {
+  this->command_count_++;
   if (this->logger_)
     this->logger_(true, shown);
   if (this->echo_)

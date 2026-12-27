@@ -67,7 +67,10 @@ class AtEngine {
 
   static constexpr size_t MAX_LINE = 2048;
   static constexpr uint32_t DATA_TIMEOUT_MS = 5000;
-  static constexpr uint32_t PLUS_GUARD_MS = 500;
+  // The stock module needs less than 20 ms of silence after "+++". A B2500 sends
+  // its next command after 80 ms.
+  static constexpr uint32_t PLUS_GUARD_MS = 20;
+  static constexpr uint32_t PLUS_PART_MS = 500;  // for the rest of a "+++" that a slow loop() split
 
   void set_output(Output output) { this->output_ = std::move(output); }
   void set_line_logger(LineLogger logger) { this->logger_ = std::move(logger); }
@@ -90,13 +93,15 @@ class AtEngine {
   /// Advance timeouts without input (call regularly).
   void poll(uint32_t now_ms);
 
-  // --- Output helpers. Responses are framed "\r\n<text>\r\n". ---
+  // --- Output helpers, framed as the stock module does. ---
+  /// "\r\n<text>\r\n": unsolicited results, and the CONNECT prompt.
   void send_line(const std::string &text);
-  /// "<text>\r\n" without the leading CRLF: how the stock module sends
-  /// +QSTASTAT, +QBLESTAT and +QBLEMTU.
+  /// "<text>\r\n" without the leading CRLF: answers to a command, and
+  /// +QSTASTAT, +QBLESTAT and +QBLEMTU. The HMI's MCU never gets past
+  /// AT+QGETIP if its answer starts with a CRLF.
   void send_bare_line(const std::string &text);
-  void ok() { this->send_line("OK"); }
-  void error() { this->send_line("ERROR"); }
+  void ok() { this->send_bare_line("OK"); }
+  void error() { this->send_bare_line("ERROR"); }
   /// Unframed bytes, e.g. a "> " prompt or a raw read body.
   void send_raw(const uint8_t *data, size_t len);
   void send_raw(const std::string &text) { this->send_raw(reinterpret_cast<const uint8_t *>(text.data()), text.size()); }
@@ -116,8 +121,12 @@ class AtEngine {
   /// Switch to TRANSPARENT mode until "+++" (or exit_transparent()).
   void enter_transparent(Sink sink, std::function<void()> on_exit = nullptr);
   void exit_transparent();
+  /// Forget what was received but not handled yet (the module restarts).
+  void discard_input() { this->rx_.clear(); }
   Mode get_mode() const { return this->mode_; }
 
+  /// Commands received so far, including the one being handled.
+  uint32_t get_command_count() const { return this->command_count_; }
   uint32_t get_unknown_count() const { return this->unknown_count_; }
   uint32_t get_garbage_count() const { return this->garbage_count_; }
   const std::vector<std::string> &get_unknown_commands() const { return this->unknown_commands_; }
@@ -137,6 +146,7 @@ class AtEngine {
   void dispatch_(AtCommand &cmd, const std::string &shown);
   void finish_data_();
   void flush_plus_();
+  void leave_on_plus_();
 
   Output output_;
   LineLogger logger_;
@@ -165,6 +175,7 @@ class AtEngine {
   uint32_t last_rx_ms_{0};
 
   bool echo_{false};
+  uint32_t command_count_{0};
   uint32_t unknown_count_{0};
   uint32_t garbage_count_{0};
   std::vector<std::string> unknown_commands_;  // distinct names, capped

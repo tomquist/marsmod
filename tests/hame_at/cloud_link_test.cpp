@@ -210,6 +210,28 @@ static void test_link_flow() {
   EXPECT_EQ(t.connects, 2);
 }
 
+static void test_link_backs_off_a_minute_at_most() {
+  FakeTransport t;
+  t.accept = false;
+  CloudLink link(&t);
+  uint32_t now = 1000;
+  link.set_network(true, now);
+  MqttSession plain;
+  plain.host = "broker.local";
+  plain.port = 1883;
+  plain.client_id = "hm_x";
+  plain.keepalive = 60;
+  link.set_session(plain, now);
+  link.service(now);
+  for (int i = 0; i < 8; i++)
+    link.service(now += 60000);
+  EXPECT_EQ(t.connects, 9);
+  link.service(now += 59000);
+  EXPECT_EQ(t.connects, 9);
+  link.service(now += 1000);
+  EXPECT_EQ(t.connects, 10);
+}
+
 static void test_link_failures_and_switch() {
   FakeTransport t;
   CloudLink link(&t);
@@ -292,6 +314,7 @@ static void test_link_failures_and_switch() {
 int main() {
   test_codec();
   test_link_flow();
+  test_link_backs_off_a_minute_at_most();
   test_link_failures_and_switch();
   return finish();
 }

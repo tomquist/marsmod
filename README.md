@@ -10,10 +10,10 @@ in Home Assistant directly. You don't need an ESP32, a broker or a cloud
 account.
 
 **Status: experimental.** The firmware has been tested on the FC41D-TE-B eval
-kit, against a battery simulator and against the real B2500 (HMA V232) MCU
-firmware run in [marsemu](https://github.com/tomquist/marsemu). It has not
-been tested inside a real battery yet. The B2500 is the first device, and the
-components are built for the other Marstek devices too.
+kit, against a battery simulator, and against the devices' real MCU firmware
+run in [marsemu](https://github.com/tomquist/marsemu). It has not been tested
+inside a real battery yet. One image is for all devices with an FC41D: it
+detects which one it is in.
 
 > [!WARNING]
 > marsmod is an independent project, not affiliated with or endorsed by
@@ -31,9 +31,10 @@ components are built for the other Marstek devices too.
   is. With cloud access on, the battery's MQTT session is forwarded to the
   Hame cloud over TLS, using the broker and client certificate the battery
   uploads.
-- **Shows the battery in Home Assistant.** About 85 entities for the B2500:
-  state of charge, PV and output power, temperatures, energy counters, CT
-  readings, and every setting, including the five schedule periods.
+- **Shows the device in Home Assistant.** The module finds out which device it
+  is in and shows what that model and firmware report: state of charge, power,
+  temperatures, energy counters, CT readings, and the settings, including the
+  schedule. See [Supported devices](#supported-devices).
 - **Can run without the cloud.** Cloud access is a switch. Off, the module
   answers everything locally, the way
   [Marsrelay](https://github.com/tomquist/marsrelay) does.
@@ -53,7 +54,7 @@ flowchart LR
     BLE["<b>bk72xx_ble_server</b><br/>Bluetooth service"]
     LINK["Cloud link<br/>MQTT over TLS"]
     NET["HTTP and sockets<br/>forwarded or answered locally"]
-    DEV["<b>hame_device</b><br/>device profile: keys to entities"]
+    DEV["<b>hame_auto</b><br/>device tables: keys to entities"]
   end
   MCU <-->|"UART: AT commands"| AT
   App["Marstek app"] <-->|Bluetooth| BLE
@@ -71,10 +72,10 @@ flowchart LR
   session goes to the Hame cloud (cloud access on) or is answered on the
   module (off). The same holds for its HTTP requests; see
   [Cloud access](#cloud-access).
-- **hame_device** sees every status message the MCU publishes. It also sends
+- **hame_auto** sees every status message the MCU publishes. It also sends
   its own polls and commands, which reach the MCU as if they came from the
-  cloud. The device profile (`devices/`) says which keys become which
-  entities.
+  cloud. Its device tables say which keys become which entities.
+  **hame_device** does the same for a device described in YAML.
 - **The Marstek app over Bluetooth** talks to the MCU through the module, as
   with the stock firmware. The MCU answers those commands over Bluetooth
   only, so marsmod polls again after the app changes something.
@@ -84,7 +85,7 @@ A poll, a setting from Home Assistant, and a change in the app:
 ```mermaid
 sequenceDiagram
   participant HA as Home Assistant
-  participant D as hame_device
+  participant D as hame_auto
   participant A as hame_at
   participant M as Device MCU
   participant C as Hame cloud
@@ -106,7 +107,7 @@ sequenceDiagram
   P->>A: Bluetooth write (a setting)
   A->>M: raw bytes over the UART (as the stock module does)
   M-->>P: reply over Bluetooth only
-  Note over D: no status message, so poll 2 s later (ble_refresh)
+  Note over D: no status message, so poll 2 s later
 ```
 
 ## Layout
@@ -114,10 +115,13 @@ sequenceDiagram
 | Path | What it is |
 |---|---|
 | `components/hame_at` | The AT firmware emulator, with cloud forwarding |
+| `components/hame_auto` | All Marstek devices as compact tables (`families/`), and their detection |
 | `components/hame_device` | A Marstek device described in YAML: status keys to entities, commands from templates |
 | `components/bk72xx_ble_server` | BLE GATT server (peripheral) for the BK7231N |
-| `devices/` | Device profiles (ESPHome packages): the B2500 v2 for now |
-| `examples/b2500-module.yaml` | Complete firmware for a B2500's module |
+| `devices/` | The B2500 v2 as a YAML profile for `hame_device` |
+| `examples/marsmod.yaml` | The firmware: one image for all devices, no settings |
+| `examples/marsmod-module.yaml` | The same for one device: original Bluetooth address, Wi-Fi, passwords |
+| `examples/b2500-module.yaml` | A B2500 v2's firmware with the YAML profile, to build your own on |
 | `examples/ble-spike.yaml` | BLE test for the eval kit |
 | `tools/` | Bench tools: module probe, battery simulator, BLE checks, profile generator |
 | `tests/` | Host tests for the emulator, the cloud link and the message parser |
@@ -125,68 +129,170 @@ sequenceDiagram
 
 ## Using it
 
-Start from `examples/b2500-module.yaml`. In this repository it uses the
-components and profiles from the checkout. In your own config, take them from
-GitHub instead:
+- `examples/marsmod.yaml` builds one image for all devices. It needs no
+  settings: set up the Wi-Fi in the Marstek app as with the stock module, over
+  Bluetooth, then add the device in Home Assistant. It has no passwords:
+  whoever is on your network can control the device and install firmware, and
+  whoever is in Bluetooth range can move it to a network of their own.
+- `examples/marsmod-module.yaml` is the same for one device, with the stock
+  module's Bluetooth address, your Wi-Fi and passwords. Prefer it when you
+  can: the device derives its identity from that address, so it stays the same
+  device in the Marstek app.
+
+Its `secrets.yaml` needs `wifi_ssid`, `wifi_password` and `ota_password`.
+Anyone who reaches the ESPHome API can change the device's settings. API
+encryption protects it on your network as well, but costs 44 KB of flash. That
+only fits with one device family:
+
+```yaml
+api:
+  encryption:
+    key: !secret api_key
+hame_auto:
+  families: [venus]
+```
+
+In your own config, take the components from GitHub instead of the checkout:
 
 ```yaml
 external_components:
   - source: github://tomquist/marsmod@main
-    components: [hame_at, hame_device, bk72xx_ble_server]
+    components: [hame_at, hame_auto, bk72xx_ble_server]
 
-hame_device:
-  - id: battery
-    hame_at_id: module
-
-packages:
-  b2500:
-    url: https://github.com/tomquist/marsmod
-    ref: main
-    files:
-      - path: devices/b2500-v2.yaml
-        vars: {device: battery}
+hame_auto:
+  model:
+    name: Model
 ```
 
 The rest of the example config sets up the board (`bk72xx`,
 `generic-bk7231n-qfn32`), the UART to the MCU, the BLE server and the
 `hame_at` component.
 
-Its `secrets.yaml` needs `wifi_ssid`, `wifi_password`, `ota_password` and
-`ap_password` (at least 8 characters). Anyone who reaches the ESPHome API can
-change the battery's settings; API encryption protects it on your network as
-well, but costs 44 KB of flash, so the example leaves it commented out.
+### Wi-Fi over Bluetooth
+
+There is no access point. The device passes the network that the app sends over
+Bluetooth on to the module, which joins it and keeps it, also through updates.
+If your YAML has a network, change it there too: an update with a changed config
+or another ESPHome version goes back to that one.
+Instead of the app you can use `tools/fc41d-ble-flasher.html` (step 4). To
+change the network, do the same again. If the new one does not work, enter the
+right one; Bluetooth stays available.
+
+- The device has to be running, since the network comes through it. For a module
+  on the bench, add `ap:` to `wifi:` and `captive_portal:` (36 KB of flash).
+- A network is only taken while a phone is connected over Bluetooth. Some
+  devices come with a test network of their maker's.
+- When the module alone restarts, Bluetooth can take 45 seconds to come back.
+
+### Bluetooth only after a start
+
+Bluetooth has no password, just as with the stock module: anyone in range can
+control the device and move it to another network. If you do not use the app over
+Bluetooth, turn off the **Bluetooth** switch in Home Assistant. Then it is only
+on
+
+- for two minutes (`ble_window`) after the device or the module starts, or the
+  last phone disconnects, so to use the app switch the device off and on. After
+  a restart of the module alone, the two minutes can start 45 seconds later.
+- as long as no Wi-Fi is set up.
+
+A phone that is connected when you turn the switch off is disconnected. If the
+Wi-Fi is set up but gone, e.g. after a new router, a start is the way in, too.
 
 ### `hame_at` options
 
 | Option | Default | What it does |
 |---|---|---|
-| `ble_mac` | Wi-Fi MAC | The module's BLE address. The MCU builds the device's identity from it, so copy it from the stock module (its config sector, or a UART capture). |
+| `ble_mac` | Wi-Fi MAC + 1 | The module's BLE address. The MCU builds the device's identity from it, so copy it from the stock module (its config sector, or a UART capture). |
 | `module_version` | `FC41DAAR18A04M02_HM.bin_202409090159` | What `AT+QVERSION` answers. The MCU reports the part after `_` to the cloud. |
 | `cloud` | `true` | Cloud access master switch (also a switch in Home Assistant). |
 | `cloud_access` | see below | Per kind of traffic: passed through or answered locally. |
 | `allow_mcu_ota` | `false` | Let the battery download its own firmware updates. |
 | `fast_tls` | `true` | Builds mbedTLS's bignum code in ARM mode: TLS handshakes about twice as fast (5.7 s instead of 11 s to Hame's AWS endpoint), for about 3 KB of flash. |
+| `ble_window` | `2min` | How long Bluetooth stays on after a start if the `bluetooth` switch is off (30 s to 24 h). |
 | `time_id`, `ble_server_id` | | The clock for local time answers, and the BLE server for the app. |
 | `on_mcu_publish`, `on_ble_notify` | | Triggers: everything the MCU publishes over MQTT, and every BLE notification it sends. |
 
 ## Home Assistant entities
 
-The example defines a `hame_device` hub on the battery's MQTT session and
-includes the B2500 v2 profile. That profile adds the battery's message types
-and its entities. Field meanings and commands follow
-[hm2mqtt](https://github.com/tomquist/hm2mqtt).
+A device's MQTT topics contain its type, such as `HMG-50`. `hame_auto` looks
+that up in its tables, asks for the status with that model's requests, and
+learns which values this device reports. ESPHome needs to know its entities
+when it starts, so the module saves what it learned and **restarts once** to
+show them, about ten seconds after the device first connected. While a phone is
+connected over Bluetooth, it waits for up to three minutes. It restarts
+again when it is put into another device or the device's firmware is updated,
+and at most ten minutes after the device started to report something new, such
+as a meter.
+
+| Option | Default | What it does |
+|---|---|---|
+| `model` | | A text sensor with the detected device. |
+| `extras` | none | Optional readings, each group with its own request every minute. |
+| `type` | detected | The device's type, to skip the detection. |
+| `families` | all | Which device families to build in: `b2500`, `venus`, `venus_mini`, `jupiter`, `inverter`, `meters`. |
+
+### Supported devices
+
+| Family | Types in the topic | `extras` |
+|---|---|---|
+| B2500 v1 | `HMB` | `cells`, `calibration` |
+| B2500 v2/v3 | `HMA`, `HMF`, `HMK`, `HMJ` | `cells`, `calibration`, `electrical` |
+| Venus C/E, Venus E 3.0, Venus A, Venus D | `HMG`, `VNSE3`, `VNSA`, `VEPRO`, `VNSD` | `bms`; `packs` (A and D) |
+| Venus E Mini | `VNSEMINI` | |
+| Jupiter, Jupiter Plus | `HMN`, `HMM`, `JPLS` | `bms` |
+| Micro inverter | `HMI` | |
+| Smart meters CT002, CT002-CN, TPM2-100CT | `HME-2`, `HME-4`, `TPM`, `TPM2` | |
+| Smart meter readers CT003, SMR | `HME-3`, `HME-5`, `SMR` | |
+
+A device of a type that is not listed still works with the app and the cloud.
+It only has no entities; the log then names the type.
+
+What a device does not report cannot be read back, such as the Meter MAC and,
+on some models, the Meter Type. The module keeps these until it restarts. Set
+the MAC first: it is sent together with the type.
+
+Entities, field meanings and commands follow
+[hm2mqtt](https://github.com/tomquist/hm2mqtt). The B2500's entities have the
+names of the YAML profile.
+
+### Adding or changing a device in the tables
+
+The devices are described in `components/hame_auto/families/`, one file per
+family, in a small Python notation that `table.py` explains:
+
+```python
+V2 = Family("B2500 v2/v3", types=["HMA", "HMF", "HMK", "HMJ"], version="vv")
+data = V2.message("data", poll="cd=1", requires=["pe", "kn", "do"])
+data.sensor("Battery Percentage", val("pe", rng(0, 100)), unit="%")
+data.select("Charging Mode", val("cs", codes({"0": "Simultaneous", "1": "Charge First"})),
+            "cd=17,md={value}")
+diagnosis = V2.message("ct_diagnosis", poll="cd=28", when=["HMJ:v>=102"], requires=["seq_s"])
+```
+
+ESPHome packs them into flash tables when it builds the firmware, a few bytes
+per entity plus its name. That is how all devices fit where the B2500 alone
+took as much with generated code (about 550 bytes per entity).
+
+## Devices in YAML
+
+`hame_device` describes a device in YAML instead. `examples/b2500-module.yaml`
+uses it with these B2500 v2 profiles:
 
 | Profile | Adds | Request |
 |---|---|---|
-| `devices/b2500-v2.yaml` | status, settings, schedule, CT diagnosis | `cd=1` every 60 s, `cd=28` every 5 min |
+| `devices/b2500-v2.yaml` | status, settings, schedule, CT diagnosis | `cd=01` every 60 s, `cd=28` every 5 min. The settings need firmware HMJ 110, others 215; `hame_auto` also knows the older codes. |
 | `devices/b2500-v2-electrical.yaml` | input, output and battery voltages and currents | `cd=16` every 60 s |
 | `devices/b2500-v2-cells.yaml` | cell voltages per pack, min/max/average/spread | `cd=13` every 60 s |
+
+Use these profiles on a B2500 only. On a Venus, `cd=28` restarts the battery's
+controller, with the original module as well.
 
 The two add-ons are off by default. Each costs about 5 KB of RAM, which the
 TLS connection to the cloud needs. The profiles are generated by
 `tools/gen_b2500_profiles.py`, so edit that, not the YAML.
 
-### Adding a device
+### Writing a profile
 
 A profile is an ESPHome package that extends a hub you define. Keep the list
 form (`- id:`), because `!extend` needs it:
@@ -318,14 +424,14 @@ the app partition from the UF2, so the module's bootloader stays, and
    ```
 
 2. Create `examples/secrets.yaml` with `wifi_ssid`, `wifi_password`,
-   `ota_password` and `ap_password`, then build and flash:
+   and `ota_password`, then build and flash:
 
    ```bash
-   esphome compile examples/b2500-module.yaml
+   esphome compile examples/marsmod-module.yaml
    ```
 
    ```bash
-   ltchiptool flash write examples/.esphome/build/b2500-module/.pioenvs/b2500-module/firmware.uf2
+   ltchiptool flash write examples/.esphome/build/marsmod-module/.pioenvs/marsmod-module/firmware.uf2
    ```
 
 3. Play the battery on J201. Either:
@@ -381,30 +487,32 @@ case. `tools/fc41d-ble-flasher.html` is a Web Bluetooth page that drives it:
 open it in Chrome or Edge (from `https://` or `http://localhost`), connect to
 the battery, and send the firmware URL.
 
-The URL it points at is `examples/b2500-generic.yaml` — a single prebuilt
+The URL it points at is `examples/marsmod.yaml` — a single prebuilt
 image that needs no per-unit settings: it takes a stable identity from the
 chip (so the battery shows up in the Marstek app as a new device to add once)
-and asks for Wi-Fi on a setup access point on first boot. It's published with
+and gets its Wi-Fi over Bluetooth, from the same page or the app. It's published with
 each release, and the flasher is prefilled with that URL.
 
 This is **unproven and can brick the module** (recovery then needs a wired
 connection inside the battery), and only works while the module runs stock
 firmware 202409, which flashes unsigned images. For the best chance of
 keeping the battery's original identity and of a working recovery path, use
-`b2500-module.yaml` with the stock BLE MAC and a backup instead.
+`marsmod-module.yaml` with the stock BLE MAC and a backup instead.
 
 ## Known limits
 
-- **Flash.** `examples/b2500-module.yaml` uses about 90% of the app partition
-  (1058 KB). Two things to drop when room is needed:
-  - `captive_portal:` saves 36 KB, with the web server it pulls in. Without
-    it, the fallback access point still takes OTA updates from ESPHome.
+- **Flash.** `examples/marsmod.yaml` uses about 88% of the app partition
+  (1058 KB). An update must also fit the 664 KB (679,936 bytes) download
+  partition in its packed form (`.ota.rbl`). The build fails if it does not,
+  since the module could then never be updated over the air again. To make
+  room:
+  - `families:` on `hame_auto` leaves out the devices you do not have.
   - `fast_tls: false` on `hame_at` saves 3 KB. TLS handshakes then take
     about twice as long: 11 s instead of 5.7 s to Hame's AWS endpoint.
 - **RAM.** On the eval kit about 50 KB of heap stay free with BLE and the API.
   With the battery's cloud session open over TLS it's about 33 KB, falling to
   13–16 KB during the handshake.
-- **B2500 profile gaps.** Not ported from hm2mqtt yet:
+- **B2500 YAML profile gaps.** Not ported from hm2mqtt yet:
   - the meter type/MAC setting and the time zone;
   - the "use flash commands" switch (the non-flash command codes are used);
   - hiding the pass-through sensors on the HMJ;
@@ -420,19 +528,19 @@ keeping the battery's original identity and of a working recovery path, use
     and takes 5.7 s, nearly all of it the RSA signature (11 s without
     `fast_tls`).
 - **Battery firmware updates** are blocked unless `allow_mcu_ota: true`.
-- **Wi-Fi provisioning.** ESPHome manages Wi-Fi. Setting up Wi-Fi from the
-  Marstek app succeeds for the network ESPHome is already on; a different
-  network is ignored and logged.
+- **Wi-Fi names** with a comma or a quote do not get through over Bluetooth.
+  Put those in the YAML.
 
 ## Development
 
 ```bash
 pip install esphome pytest
 pytest -q tests
-esphome compile examples/b2500-module.yaml
+esphome compile examples/marsmod.yaml
 ```
 
-The tests build the emulator, the cloud link and the message parser with the
+The tests build the emulator, the cloud link, the message parser and the
+device tables with the
 host's `g++` and run them; no device needed.
 
 ## Related projects

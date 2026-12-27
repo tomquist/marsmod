@@ -20,6 +20,7 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/preferences.h"
 
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
@@ -34,6 +35,7 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
 
+#include "ble_window.h"
 #include "cloud_link.h"
 #include "fc41d_emulator.h"
 #include "hame_cloud.h"
@@ -66,14 +68,17 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void setup() override;
   void loop() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
+  void on_shutdown() override;
+  /// Before everything that needs the network stack or Bluetooth: see setup().
+  float get_setup_priority() const override { return setup_priority::WIFI - 1.0f; }
 
   bool is_cloud_enabled() const { return this->cloud_enabled_; }
   Fc41dEmulator &emulator() { return this->emulator_; }
 
   /// Deliver a message to the MCU as if it came from its broker. Empty topic:
   /// the MCU's first subscription (its App control topic).
-  void send_to_mcu(const std::string &payload, const std::string &topic = "");
+  /// False if the MCU does not get it: no session, or too many are waiting.
+  bool send_to_mcu(const std::string &payload, const std::string &topic = "");
   /// Write to the MCU as a BLE central would.
   void ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_t uuid = 0xFF01);
 
@@ -86,6 +91,8 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void add_on_mcu_publish_callback(std::function<void(const std::string &, const std::string &)> &&cb) {
     this->publish_callbacks_.add(std::move(cb));
   }
+  /// The topics the MCU subscribed to; they contain the device's type and id.
+  const std::vector<std::string> &mcu_topics() const { return this->emulator_.mqtt_topics(); }
   /// The MCU has an MQTT session with a subscription, so send_to_mcu() works.
   /// The MCU listens for commands: it has subscribed, a few seconds ago, and
   /// is not waiting for an HTTP answer. A B2500 (HMA V232) ignores commands
@@ -99,10 +106,16 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void add_on_ble_notify_callback(std::function<void(uint16_t, const std::vector<uint8_t> &)> &&cb) {
     this->notify_callbacks_.add(std::move(cb));
   }
+  /// Bluetooth always, or only for some time after a start.
+  void set_ble_always(bool always) { this->ble_window_.set_always(always); }
+  void set_ble_window(uint32_t ms) { this->ble_window_.set_length(ms); }
+  /// A phone (or another client) is connected over Bluetooth.
+  bool ble_session() const { return this->emulator_.ble_session(); }
 
   // --- Fc41dBackend ---
   WifiStatus wifi_status() override;
-  void wifi_credentials(const std::string &ssid, const std::string &password) override;
+  std::vector<WifiStatus> wifi_networks() override;
+  bool wifi_credentials(const std::string &ssid, const std::string &password) override;
   void ble_advertise(const std::string &name, uint16_t service, const std::vector<uint16_t> &chars) override;
   void ble_stop_advertising() override;
   void ble_notify(uint16_t uuid, const std::vector<uint8_t> &data) override;
@@ -116,6 +129,7 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void socket_send(int id, const std::string &data, const std::string &ip, int port) override;
   void socket_close(int id) override;
   void ssl_cert(const std::string &kind, const std::vector<uint8_t> &data) override;
+  void ssl_cert_deleted(const std::string &kind) override;
   void module_restart() override;
 
  protected:
@@ -137,6 +151,8 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void answer_locally_(const HttpRequest &request, std::function<void(HttpResult)> done);
   void forward_http_(const HttpRequest &request, std::function<void(HttpResult)> done);
   void service_sockets_();
+  void scan_wifi_();
+  std::string sta_ssid_();
   void publish_cloud_status_();
 #ifdef USE_BK72XX
  public:
@@ -161,6 +177,47 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   bool worker_started_{false};
   bool network_up_{false};
   uint32_t next_http_id_{1};
+  // The MCU's certificates in flash: a record that tells their sizes and
+  // checksums (a write may have been cut off), and the texts.
+  static constexpr size_t CERTS = 3;
+  void load_certs_();
+  struct CertRecord {
+    uint16_t size;
+    uint16_t checksum;
+  };
+  void save_cert_record_(size_t index, const CertRecord &record);
+  CertRecord cert_records_[CERTS]{};
+  struct BleSetup {
+    char name[32];
+    uint16_t service;
+    uint16_t advertising;  // not if the MCU stopped it
+  };
+  void save_ble_(bool advertising);
+  struct MqttRecord {
+    uint16_t port;
+    uint16_t keepalive;
+    uint8_t ssl_ctx;
+    uint8_t ssl;
+    uint16_t version;
+    char text[504];  // host, client id, user, password, topics
+  };
+  void save_mqtt_();
+  void load_mqtt_();
+  void update_ble_window_(uint32_t now);
+  ESPPreferenceObject mqtt_pref_;
+  uint8_t mqtt_saves_{0};
+  bool mqtt_unsaved_{false};
+  BleWindow ble_window_;
+  bool ble_closed_{false};
+  bool ble_active_{false};  // the MCU wants it advertised, also while closed
+  bool ble_stopped_{false};
+  uint32_t join_ms_{0};
+  uint32_t credentials_hash_{0};  // the last accepted ones
+  std::string last_sta_;          // the configured network...
+  std::string last_network_;      // ...and the one it was on before
+  ESPPreferenceObject ble_pref_;
+  ESPPreferenceObject cert_records_pref_;
+  ESPPreferenceObject cert_prefs_[CERTS];
   std::map<uint32_t, std::function<void(HttpResult)>> http_pending_;
   std::map<int, LiveSocket> sockets_;
   std::string last_cloud_status_;
@@ -173,6 +230,7 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
 #ifdef USE_BK72XX_BLE_SERVER
   bk72xx_ble_server::BK72xxBLEServer *ble_{nullptr};
 #endif
+  uint32_t scan_ms_{0};
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *cloud_status_{nullptr};
 #endif
@@ -185,11 +243,46 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
 };
 
 #ifdef USE_SWITCH
-class CloudSwitch : public switch_::Switch, public Parented<HameAtComponent> {
+class CloudSwitch : public switch_::Switch, public Component, public Parented<HameAtComponent> {
+ public:
+  void setup() override {
+    // As it was left. The first time as configured with `cloud:`, unless the
+    // restore mode says off.
+    optional<bool> state;
+    if (this->restore_mode & switch_::RESTORE_MODE_PERSISTENT_MASK) {
+      state = this->get_initial_state();
+      if (state.has_value()) {
+        state = *state != ((this->restore_mode & switch_::RESTORE_MODE_INVERTED_MASK) != 0);
+      } else if (!(this->restore_mode & switch_::RESTORE_MODE_ON_MASK)) {
+        state = false;
+      }
+    } else {
+      state = this->get_initial_state_with_restore_mode();
+    }
+    this->write_state(state.has_value() ? *state != this->is_inverted() : this->parent_->is_cloud_enabled());
+  }
+  /// Before the parent's, which opens the first connection.
+  float get_setup_priority() const override { return setup_priority::DATA; }
+
  protected:
   void write_state(bool state) override {
     this->parent_->set_cloud_enabled(state);
     this->publish_state(state);
+  }
+};
+
+/// Off: Bluetooth only for some time after the device or the module started.
+class BluetoothSwitch : public switch_::Switch, public Component, public Parented<HameAtComponent> {
+ public:
+  void setup() override { this->write_state(this->get_initial_state_with_restore_mode().value_or(true)); }
+  float get_setup_priority() const override { return setup_priority::DATA; }
+
+ protected:
+  void write_state(bool state) override {
+    this->parent_->set_ble_always(state);
+    this->publish_state(state);
+    // Now, not within the next minute: off has to stay off after a power cut.
+    global_preferences->sync();
   }
 };
 #endif

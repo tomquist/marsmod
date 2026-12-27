@@ -65,11 +65,11 @@ static void test_parse() {
 static void test_lines_and_resync() {
   Harness h;
   h.send("AT\r\n");
-  EXPECT_STR(h.take(), "\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\n");
   // CR only, LF only, and several lines in one burst.
   h.send("AT+QA\rAT+QB\nAT+QC\r\n");
   EXPECT_EQ(h.seen.size(), 3u);
-  EXPECT_STR(h.take(), "\r\nOK\r\n\r\nOK\r\n\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\nOK\r\nOK\r\n");
   // Split across feeds.
   h.seen.clear();
   h.send("AT+QMT");
@@ -95,7 +95,7 @@ static void test_echo() {
   Harness h;
   h.engine.set_echo(true);
   h.send("AT\r\n");
-  EXPECT_STR(h.take(), "AT\r\n\r\nOK\r\n");
+  EXPECT_STR(h.take(), "AT\r\nOK\r\n");
 }
 
 static void test_data_mode() {
@@ -116,7 +116,7 @@ static void test_data_mode() {
   h.send("3456AT\r\n");  // 4 + 6 = 10 bytes data, then "AT\r\n" is a command again
   EXPECT_EQ(got.size(), 10u);
   EXPECT_STR(std::string(got.begin(), got.end()), "AT\r\n123456");
-  EXPECT_STR(h.take(), "\r\nOK\r\n\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\nOK\r\n");
   EXPECT(h.engine.get_mode() == AtEngine::Mode::LINE);
 
   // Short data times out and returns to command mode.
@@ -144,21 +144,51 @@ static void test_transparent() {
   // "+++" as its own burst, then the guard time: exit with OK.
   h.take();
   h.send("+++");
-  h.now += 100;
+  h.now += 10;
   h.engine.poll(h.now);
   EXPECT(!exited);
   h.now += AtEngine::PLUS_GUARD_MS;
   h.engine.poll(h.now);
   EXPECT(exited);
-  EXPECT_STR(h.take(), "\r\nOK\r\n");
+  EXPECT_STR(h.take(), "OK\r\n");
   EXPECT(h.engine.get_mode() == AtEngine::Mode::LINE);
   // A lone "+" burst is data.
   sunk.clear();
   h.engine.enter_transparent([&](const uint8_t *d, size_t n) { sunk.append(reinterpret_cast<const char *>(d), n); });
   h.send("+");
-  h.now += AtEngine::PLUS_GUARD_MS + 1;
+  h.now += AtEngine::PLUS_PART_MS + 1;
   h.engine.poll(h.now);
   EXPECT_STR(sunk, "+");
+  EXPECT(h.engine.get_mode() == AtEngine::Mode::TRANSPARENT);
+
+  // A B2500's next command follows after 80 ms, whether loop() ran in between,
+  // only when it arrives, or saw both at once.
+  const auto sink = [&](const uint8_t *d, size_t n) { sunk.append(reinterpret_cast<const char *>(d), n); };
+  for (int way = 0; way < 3; way++) {
+    if (h.engine.get_mode() == AtEngine::Mode::LINE)
+      h.engine.enter_transparent(sink);
+    sunk.clear();
+    h.take();
+    if (way == 2) {
+      h.send("+++AT+QVERSION\r\n");
+    } else {
+      h.send(way == 0 ? "+++" : "+");
+      h.now += 30;  // a slow loop() splits it
+      if (way == 1)
+        h.send("++");
+      if (way == 0)
+        h.engine.poll(h.now);
+      h.now += 80;
+      h.send("AT+QVERSION\r\n");
+    }
+    EXPECT(h.engine.get_mode() == AtEngine::Mode::LINE);
+    EXPECT_STR(sunk, "");
+    EXPECT(h.take().find("OK\r\n") == 0);
+  }
+  // Data that starts with it stays data.
+  h.engine.enter_transparent(sink);
+  h.send("+++x");
+  EXPECT_STR(sunk, "+++x");
   EXPECT(h.engine.get_mode() == AtEngine::Mode::TRANSPARENT);
 }
 

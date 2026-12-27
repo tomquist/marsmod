@@ -62,7 +62,7 @@ class CloudLink {
 
   static constexpr uint32_t CONNACK_TIMEOUT_MS = 10000;
   static constexpr uint32_t BACKOFF_MIN_MS = 5000;
-  static constexpr uint32_t BACKOFF_MAX_MS = 300000;
+  static constexpr uint32_t BACKOFF_MAX_MS = 60000;
   static constexpr size_t MAX_QUEUED = 16;
 
   using MessageCallback = std::function<void(const std::string &topic, const std::string &payload)>;

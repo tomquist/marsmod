@@ -20,6 +20,8 @@ static constexpr uint32_t CONNECT_TIMEOUT_MS = 10000;
 // TLS handshake: an RSA client key (Hame's AWS endpoint) takes seconds here.
 static constexpr uint32_t HANDSHAKE_TIMEOUT_MS = 30000;
 static constexpr uint32_t HTTP_TIMEOUT_MS = 10000;
+static constexpr size_t PUBLISH_QUEUE_MAX = 16;
+static constexpr size_t HTTP_QUEUE_MAX = 4;
 static constexpr size_t HTTP_MAX_BODY = 8 * 1024;
 static constexpr size_t MAX_MESSAGES = 16;
 static constexpr size_t MAX_LOGS = 16;
@@ -156,6 +158,14 @@ bool NetWorker::start(bool cloud_enabled) {
 
 void NetWorker::push_cmd_(Cmd &&cmd) {
   LockGuard guard(this->lock_);
+  if (cmd.type == CmdType::PUBLISH) {
+    // The worker is stuck in a connection: memory must not fill up meanwhile.
+    size_t waiting = 0;
+    for (const auto &c : this->cmds_)
+      waiting += c.type == CmdType::PUBLISH;
+    if (waiting >= PUBLISH_QUEUE_MAX)
+      return;
+  }
   this->cmds_.push_back(std::move(cmd));
 }
 
@@ -195,6 +205,12 @@ void NetWorker::publish(const std::string &topic, const std::string &payload, bo
 }
 void NetWorker::http(HttpJob job) {
   LockGuard guard(this->lock_);
+  if (this->http_jobs_.size() >= HTTP_QUEUE_MAX) {
+    HttpResult busy;
+    busy.error = HTTP_ERR_TIMEOUT;
+    this->http_results_.emplace_back(job.id, std::move(busy));
+    return;
+  }
   this->http_jobs_.push_back(std::move(job));
 }
 
@@ -323,6 +339,23 @@ void NetWorker::run_() {
   }
 }
 
+// LibreTiny's MbedTLSClient drops what it has decrypted but not handed out yet
+// once the server has closed the connection (its read() asks connected()
+// first), and with "Connection: close" that is usually the whole reply.
+class HttpsClient : public MbedTLSClient {
+ public:
+  uint8_t connected() override { return this->pending_ > 0 || MbedTLSClient::connected(); }
+  int available() override { return this->pending_ = MbedTLSClient::available(); }
+  int read(uint8_t *buf, size_t size) override {
+    int n = MbedTLSClient::read(buf, size);
+    this->pending_ = n > 0 && this->pending_ > n ? this->pending_ - n : 0;
+    return n;
+  }
+
+ protected:
+  int pending_{0};
+};
+
 // Minimal HTTP/1.0 client: one request per connection, body read to EOF.
 HttpResult NetWorker::do_http_(const HttpJob &job) {
   HttpResult res;
@@ -346,11 +379,11 @@ HttpResult NetWorker::do_http_(const HttpJob &job) {
   }
 
   WiFiClient *client;
-  MbedTLSClient tls;
+  HttpsClient tls;
   WiFiClient tcp;
   if (https) {
     tls.setInsecure();  // the module's own HTTPS client does not verify either (QSSLCFG "verify")
-    tls.setHandshakeTimeout(CONNECT_TIMEOUT_MS);
+    tls.setHandshakeTimeout(CONNECT_TIMEOUT_MS / 1000);  // in seconds
     client = &tls;
   } else {
     client = &tcp;

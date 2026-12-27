@@ -129,7 +129,7 @@ covers every command except `QBLETRANMODE`.
 | Group | Commands the MCU sends | What marsmod does |
 |---|---|---|
 | System | `AT+QRST`, `AT+QVERSION`, `AT+QWLANOTA=<url>` | `QRST` gives a fake reboot banner. `QVERSION` returns `module_version` (the MCU reports it to the cloud as `fcv`/`fc4_v`). **`QWLANOTA` is answered with `ERROR` and never executed**, so the cloud can't overwrite marsmod. |
-| Wi-Fi | `AT+QSTAAPINFODEF=<ssid>,<pwd>`, `AT+QSTAST`, `AT+QGETWIFISTATE`, `AT+QGETIP=station` | ESPHome's `wifi:` owns the radio. Credential writes are answered `OK` and logged. The real state, SSID, RSSI and IP are reported, with `+QSTASTAT` URCs on connect and disconnect. |
+| Wi-Fi | `AT+QSTAAPINFODEF=<ssid>,<pwd>`, `AT+QSTAST`, `AT+QGETWIFISTATE`, `AT+QGETIP=station` | ESPHome's `wifi:` owns the radio. It takes the credentials while a phone is connected over BLE. `QWSCAN` lists the networks in range, or the configured one: the Jupiter and the Venus E Mini set up BLE only once it lists any. The real state, SSID, RSSI and IP are reported, with `+QSTASTAT` URCs on connect and disconnect. |
 | BLE | `AT+QBLEINIT=2`, `AT+QBLEADDR?`, `AT+QBLENAME=<type>_<4 hex>`, `AT+QBLEGATTSSRV=FF00`, `AT+QBLEGATTSCHAR=ff01/ff02/ff06`, `AT+QBLEADVPARAM`, `AT+QBLEADVSTART`, `AT+QBLETRANMODE=ff02` (not in the manual), `AT+QBLEGATTSNTFY=ff02,<len>,<hex>` | Mapped onto `bk72xx_ble_server`; see §4.3. `QBLEADDR?` **must return the stock BLE MAC** (`ble_mac`): the MCU derives its device id, BLE name and cloud identity from it. |
 | MQTT | `AT+QMTCFG`, `AT+QMTOPEN=0,"host",port`, `AT+QMTCONN=0,"id"[,"user","pwd"]`, `AT+QMTSUB=0,1,"…/App/<id>/ctrl",0`, `AT+QMTPUB=0,0,0,0,"…/device/<id>/ctrl",len,"<payload>"`, `AT+QMTCLOSE` | The session ends on the module and is forwarded to the cloud; see §4.1. |
 | TLS | `AT+QSSLCERT="CA"/"User Cert"/"User Key",2,<len>` + raw bytes, `AT+QSSLCERT?`, `AT+QSSLCFG` | The PEMs are kept for the cloud link; see §4.1. |
@@ -200,25 +200,26 @@ to Hame, "hame_tcp"), `AT+QBLESEND`, `AT+QWDG` (module watchdog), `AT+QGMR`,
 MCU image uses those. **Every `+Q` format string is the same as in the
 generic build except one:** push-mode socket data is
 `%s+QIURC: "recv",%d,%d,"%s",%d%s` (generic: a comma after the port).
-Responses (`OK`/`ERROR`) are built in code shared by both, so the Hame build
-almost certainly answers with a bare `OK\r\n` too.
+Responses (`OK`/`ERROR`) are the same as in the generic build: run in marsemu's
+FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
 
 - **Framing.** Responses have no leading CRLF: `OK\r\n`,
   `+QVERSION:…\r\nOK\r\n`. Unsolicited output does: `\r\nready\r\n`,
   `\r\n+QHTTPGET: 0,200\r\n`, `\r\n+QMTOPEN: 0,-1\r\n`, `\r\n+QIOPEN: 1,0\r\n`,
   `\r\n+QIURC: …`, `\r\nCONNECT\r\n`. Exception: `+QSTASTAT:…\r\n` has none.
-  `+++` is answered with a bare `OK\r\n`.
-- **marsmod keeps `\r\n<text>\r\n` for responses for now.** The HMA V232
-  image in marsemu, with the module model switched to the stock framing,
-  loses the first `+QHTTPGET` result when its CT task sends a `QISEND` in
-  between, and retries the time request 30 s later. The MCU's `send_at`
-  (0x0800E8D8) is non-blocking and shares one "OK seen" flag (0x20007DA3)
-  between tasks. With CRLF-framed responses the same moment goes through. A
-  capture from a battery's own module would settle which one the Hame build
-  uses.
+  `+++` is answered with a bare `OK\r\n`, after less than 20 ms of silence: a
+  B2500 V138.3 sends its next command after 80 ms.
+- **marsmod answers the same way.** An HMI microinverter never gets past
+  `AT+QGETIP` if the answer starts with a CRLF. Bare answers have a catch that
+  the stock module shares: an MCU loses an MQTT message, and with it a pending
+  HTTP result, if the message arrives during an HTTP exchange, right after a
+  command or together with others. With polls from Home Assistant that would
+  happen often, so marsmod holds messages back until the MCU listens, for at
+  most 5 s if it never pauses.
 - **System.** `ATE0`/`ATE1` → `ERROR`; unknown commands → `ERROR`;
   `AT+QECHO=0` → `OK`. `ready` ~1.1 s after reset (after two glitch bytes
-  `ff 00`). `+QVERSION:` and `+QWLMAC:` without a space; MACs lower case.
+  `ff 00`), and the module is deaf until then: the CT003 relies on that after
+  `AT+QRST`. `+QVERSION:` and `+QWLMAC:` without a space; MACs lower case.
   `QBLEADDR` is the Wi-Fi MAC with different last two bytes
   (`aa:bb:cc:00:11:22` / `aa:bb:cc:00:11:23`), so it cannot be derived:
   copy it from the stock module.
@@ -231,7 +232,9 @@ almost certainly answers with a bare `OK\r\n` too.
   `ERROR` while down. `QGETIP` while down: all fields `0.0.0.0` and `OK`.
 - **HTTP.** `+QHTTPGET: 0,200` (no length) 90 ms after `OK` on a fast network.
   `QHTTPREAD`: `\r\nCONNECT\r\n<body>OK\r\n\r\n+QHTTPREAD: 0\r\n`; the body
-  runs straight into `OK`. The real getDateInfo answer is
+  runs straight into `OK`. A second `QHTTPREAD`, or one before the result, gets
+  `ERROR` (seen in marsemu with the stock image). A B2500 V121 reads until then
+  and otherwise restarts the module after 20 s. The real getDateInfo answer is
   `_2026_11_04_16_54_28_04_0_0_0`, the format answered locally.
 - **MQTT.** `QMTOPEN` to an unreachable broker: `OK`, then `+QMTOPEN: 0,-1`
   after 30 s; `QMTCONN`/`SUB`/`PUB`/`DISC`/`CLOSE` without a session →
@@ -249,14 +252,23 @@ almost certainly answers with a bare `OK\r\n` too.
   prompt form with a destination (`QISEND=1,5,"<ip>",<port>`) → `ERROR`.
   `QISTATE?` → `+QISTATE: 1,"UDP SERVICE","<own ip>",0,12345,2`.
 - **BLE.** `QBLESTAT` → `NOINIT` / `ADVERTISING` / `CONNECTED` /
-  `DISCONNECTED`; `QBLEADVSTART` takes 150–380 ms. A phone connecting:
+  `DISCONNECTED` / `NOADVERTISING` (after `QBLEADVSTOP`; a Venus or Jupiter
+  with Bluetooth turned off in the app relies on it); `QBLEADVSTART` takes 150–380 ms. A phone connecting:
   `+QBLESTAT:CONNECTED\r\n`, then `+QBLEMTU:<512>\r\n` 65 ms later (no
   leading CRLF on either, brackets literal). `QBLEGATTSCHAR` makes every
   characteristic **write + notify** (no read, no write-without-response).
+  That is Quectel's generic build. Hame's builds (seven images in marsemu) are
+  the opposite: **write-without-response + notify**, and a write with response
+  gets error 03. marsmod takes both.
   With the probe as the central (bleak, `--ble`):
   - **Phone writes reach the UART as raw bytes, no URC**, ~45 ms later, in
     AT mode and in transparent mode alike, for ff01 and ff06. Even the CCCD
     write that enables notifications arrives as `01 00`.
+  - In Hame's builds `ff06` never reaches the UART (marsemu): it is a channel to
+    the module itself. Frames `AA <len> <type> <data> <sum>` switch P6/P7 (type
+    1) or set the UART speed (type 2); the answer is `AA 01 <result> <sum>` on
+    ff06. No app function is known to use it, and anyone in range could, so
+    marsmod does not have it. MCU updates (B2500, Jupiter) go over ff01.
   - `QBLEGATTSNTFY=ff02,6,<12 hex>` sends 6 binary bytes; without a length
     the argument goes out as text (`10_24_25_…`); a length with raw bytes
     (`ff02,3,abc`) → `ERROR`.
@@ -291,9 +303,9 @@ decisions behind it:
 The MCU's MQTT session always ends on the module, so the MCU is always
 "connected" and local polling and control never depend on the internet.
 
-- **Local.** `hame_device` injects polls and commands via `+QMTRECV` on the
-  topic the MCU subscribed to, and decodes every `QMTPUB` into entities
-  according to the device profile.
+- **Local.** `hame_auto` (or `hame_device`, with a profile in YAML) injects
+  polls and commands via `+QMTRECV` on the topic the MCU subscribed to, and
+  decodes every `QMTPUB` into entities. See 4.4.
 - **Cloud forwarding** (`cloud: true` by default, also a switch in Home
   Assistant). marsmod opens a real MQTT session to the Hame cloud with
   exactly what the MCU sent: host and port (`QMTOPEN`), client id, user and
@@ -308,9 +320,18 @@ The MCU's MQTT session always ends on the module, so the MCU is always
     the module.
   - **The cloud link has its own reconnect loop** and never touches the MCU's
     session state, so a cloud outage doesn't disturb local control.
-- **Certificates** are kept in RAM only, never logged and never exposed
-  through the API. After a module restart `AT+QSSLCERT?` reports none stored,
-  and the MCU uploads them again.
+- **Certificates** are stored in flash, like in the stock module, never logged
+  and never exposed through the API. The MCU uploads them only when it starts
+  itself; if they were gone after a restart of the module alone (update,
+  watchdog, `reboot_timeout`), the cloud link would stay down until then.
+- **A restart of the module alone** goes unnoticed by a B2500: it keeps using
+  sockets but never opens a new MQTT session, with the stock module either.
+  If the MCU has not sent `AT+QMTOPEN` 45 s after `GOT_IP`, marsmod sends
+  `+QMTSTAT: 0,1` (session lost), and the MCU connects again. A B2500 V121 to
+  V124 ignores that. For those, `hame_at` keeps the last session (client id,
+  topics) in flash and goes on with it 10 s after the first hint. Any sign that
+  the MCU sets itself up (`QMTCFG`, `QMTOPEN`, a certificate deleted or
+  uploaded, `QRST`) discards it.
 - **TLS on the BK7231N.** ESPHome's `mqtt:` TLS is ESP32-only, so `hame_at`
   has a small MQTT 3.1.1 client on the SDK's mbedTLS 2.6. The README's "Known
   limits" has the cipher suites, memory and handshake times.
@@ -323,9 +344,18 @@ The MCU's MQTT session always ends on the module, so the MCU is always
 
 ### 4.2 Wi-Fi, time, identity
 
-- **Wi-Fi:** ESPHome's `wifi:` plus the fallback access point. Credentials
-  the app pushes over BLE (cmd `0x05` → `QSTAAPINFODEF`) succeed for the
-  network ESPHome is already on; a different network is ignored and logged.
+- **Wi-Fi:** ESPHome's `wifi:`, without an access point. The app pushes the
+  network over BLE (cmd `0x05`) and every MCU passes it on with
+  `QSTAAPINFODEF`; `hame_at` saves it in ESPHome and joins.
+  - Only while a phone is connected: the meters and the HMI send a test network
+    of their maker's by themselves, and a B2500 "hellow" after a reset.
+  - A B2500 repeats the command until it is online, so repeats do nothing. A
+    Venus and an HMG go back to the last network after some seconds.
+  - The key is derived before the join starts. The SDK does that in a thread of
+    its own, and a join that needs the key earlier can hang for 46 seconds.
+  - Most MCUs set BLE up once, when they start. After a restart of the module
+    alone, `hame_at` advertises again by itself after 45 seconds, with the last
+    name or, after the first installation, its own.
 - **Time:** SNTP in ESPHome, served to the MCU as the `getDateInfo` reply.
 - **Identity:** `QBLEADDR?` returns `ble_mac` and `QVERSION` returns
   `module_version`. Getting these wrong changes the device id the MCU puts in
@@ -360,6 +390,31 @@ its per-connection tables (`gapc_env`, `gattc_env`, `l2cc_env`) each hold a
 single entry. A second simultaneous central would need a library built by
 Beken with more.
 
+### 4.4 One image for all devices
+
+`hame_auto` describes every device family. Three things made them fit:
+
+- **Tables instead of generated code.** ESPHome generates about 550 bytes of
+  code and strings per entity. Here an entity is a record of a few bytes plus
+  its name, and strings are shared. One small engine (`profile.cpp`) reads
+  them. The image with all families is as large as the one with the B2500
+  alone in YAML.
+- **Entity slots instead of entities.** ESPHome's entity lists are filled at
+  startup. The module therefore saves which entities the device has and
+  restarts once. The slots are static arrays sized for the largest device.
+- **Leaving out what this module never uses**: the C++ unwinder with its
+  tables (there are no exceptions, and a crash is reported by address), and
+  the unrolled SHA-256.
+
+The limit is the update, not the app partition: the packed image has to fit
+the download partition of 679,936 bytes. `pio_update_size.py` fails the build
+if it does not.
+
+An entity's object id is a hash of its kind and name, so it survives changes
+to the tables. An entity that has been learned stays until the device's
+firmware version changes. Otherwise a value that comes and goes would restart
+the module each time.
+
 ## 5. Other Marstek devices
 
 The goal is full Home Assistant integration for every Marstek device with
@@ -374,13 +429,12 @@ this module, not just the B2500.
   `ff01`/`ff02`/`ff06`.
 - **Venus-specific behaviour.** MQTT self-echo, HTTP request headers and the
   retain flag are handled.
+- **Entities** for all families, following hm2mqtt's definitions and compared
+  with hm2mqtt on what the real MCU firmware reports in marsemu.
 
 **Still missing:**
 
-1. **Device profiles.** Only the B2500 has one. The others need ports of
-   hm2mqtt's definitions (`venus.ts`, `venusEMini.ts`, `jupiter.ts`,
-   `ct002.ts`, `hmiInverter.ts`, …).
-2. **Venus A's `TCP LISTENER`.** Only one Venus A build (1487) opens an FC41D
+1. **Venus A's `TCP LISTENER`.** Only one Venus A build (1487) opens an FC41D
    TCP server ("tcp server open sucess", `+QISTATE: 11,"TCP INCOMING"`),
    apparently Modbus TCP over Wi-Fi; it is gone again in 1491 and later.
    Listeners are not supported, so that build's Wi-Fi Modbus would not work.
@@ -389,17 +443,17 @@ this module, not just the B2500.
    Wi-Fi local API (UDP JSON-RPC: `Marstek.GetDevice`, `ES.GetMode`/`SetMode`,
    `BLE.GetStatus`…) goes through the module's `UDP SERVICE` sockets, which
    `hame_at` passes through.
-3. **Multiple MQTT client indices.** Venus and Jupiter pass the client index
+2. **Multiple MQTT client indices.** Venus and Jupiter pass the client index
    as `%d`. `hame_at` keeps one session; whether any firmware opens a second
    client concurrently is unknown.
-4. **Hardware access per family:** where the FC41D sits, whether it is
+3. **Hardware access per family:** where the FC41D sits, whether it is
    flashable, and which UART pins it uses.
-5. **CT002/CT003 certificates.** These expect factory certificates in the
+4. **CT002/CT003 certificates.** These expect factory certificates in the
    module. With none reported they upload them from their own SPI flash (seen
    in marsemu); unverified on hardware.
-6. **Families with no FC41D commands.** Jupiter Plus (JPLS) and the HMI
-   microinverters show no FC41D AT commands in their images at all: a
-   different module, or encrypted images.
+5. **Jupiter Plus (JPLS) and HMI microinverters** use the FC41D like the other
+   families (seen in marsemu). Images without FC41D commands are those of
+   other controllers in the same device, such as the MPPT.
 
 ## 6. Research
 
@@ -490,9 +544,6 @@ it, by risk:
    its own handling?
 8. Does the MCU ever reset the module itself (it has `AT+QRST`; does it also
    toggle CEN)?
-9. Which response framing does Hame's build use (§3.2)? A UART capture from a
-   battery's own module settles it.
-
 ## 8. Safety and legal
 
 - **The board sits on a ~51 V LiFePO₄ pack.** `P-` is pack negative.

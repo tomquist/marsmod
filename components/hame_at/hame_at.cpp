@@ -1,5 +1,7 @@
 #include "hame_at.h"
 
+#include "esphome/components/wifi/wifi_component.h"
+
 #include <WiFi.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
@@ -9,7 +11,6 @@
 #include <cstring>
 #include <memory>
 
-#include "esphome/components/wifi/wifi_component.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -55,6 +56,10 @@ int uart_rx_callback_set(int uport, hame_uart_callback callback, void *param);
 int uart_read_byte(int uport);
 }
 
+// wpa_psk_cache.h of the SDK, which does not compile as C++.
+extern "C" int wpa_psk_request(uint8_t *ssid, size_t ssid_len, char *passphrase, uint8_t *psk, size_t psk_len);
+extern "C" int wpa_psk_cal_pending();
+
 // UART1 (P10/P11, the FC41D's main UART: the MCU's side) is SDK port 0.
 static constexpr int MCU_UART_PORT = 0;
 
@@ -66,7 +71,15 @@ static void mcu_uart_rx(int port, void *param) {
 }
 #endif
 
+static constexpr uint32_t BLE_PREF_KEY = 0x48414D41;
+static constexpr uint32_t MQTT_PREF_KEY = 0x48414D42;
+
 void HameAtComponent::setup() {
+  // Without a network ESPHome leaves the radio off, and with it lwIP: SNTP and the
+  // API server would then block forever. The scan turns it on.
+  if (!wifi::global_wifi_component->has_sta())
+    this->scan_wifi_();
+
   this->emulator_.engine().set_output([this](const uint8_t *data, size_t len) { this->write_array(data, len); });
   this->emulator_.engine().set_line_logger([](bool from_mcu, const std::string &line) {
     // Payloads can carry credentials (QMTCONN) and keys (QSSLCERT data is
@@ -111,6 +124,17 @@ void HameAtComponent::setup() {
         });
     }
     this->ble_->add_on_connection_callback([this](bool connected) { this->emulator_.ble_connected(connected); });
+    // For an MCU that will not set Bluetooth up again: its last setup. After
+    // the installation over the air there is none, but without Bluetooth
+    // nobody could set up the Wi-Fi.
+    this->ble_pref_ = global_preferences->make_preference<BleSetup>(BLE_PREF_KEY);
+    BleSetup saved{};
+    if (this->ble_pref_.load(&saved) && saved.name[0] != '\0') {
+      saved.name[sizeof(saved.name) - 1] = '\0';
+      this->emulator_.restore_ble(saved.name, saved.service, saved.advertising != 0);
+    } else {
+      this->emulator_.restore_ble(App.get_name().str().substr(0, 20), 0xFF00, true);
+    }
     this->ble_->add_on_mtu_callback([this](uint16_t mtu) { this->emulator_.ble_mtu(mtu); });
   }
 #endif
@@ -118,6 +142,8 @@ void HameAtComponent::setup() {
   this->worker_started_ = this->worker_.start(this->mqtt_forwarding_());
   if (!this->worker_started_)
     ESP_LOGE(TAG, "Could not start the network task; cloud forwarding and HTTP are unavailable");
+  this->load_certs_();
+  this->load_mqtt_();
 
 #ifdef USE_BK72XX
   // After the uart component's begin(), which registered LibreTiny's callback.
@@ -125,7 +151,9 @@ void HameAtComponent::setup() {
 #endif
 
   // Power-up: "ready", then the station once the MCU is quiet.
-  this->emulator_.power_on(millis());
+  // ESPHome needs longer to get here than the stock module needs to start, so
+  // "ready" is due at once: until then the MCU's commands are lost.
+  this->emulator_.power_on(millis(), 0);
 }
 
 
@@ -153,7 +181,16 @@ void HameAtComponent::loop() {
   }
 #endif
   this->emulator_.loop(now);
+#ifdef USE_BK72XX_BLE_SERVER
+  this->update_ble_window_(now);
+#endif
   this->service_sockets_();
+  // Once, with all its topics.
+  if (this->mqtt_unsaved_ && now - this->mcu_subscribed_ms_ >= 5000) {
+    this->mqtt_unsaved_ = false;
+    if (this->emulator_.mqtt_connected())
+      this->save_mqtt_();
+  }
 
   if (!this->worker_started_)
     return;
@@ -167,7 +204,8 @@ void HameAtComponent::loop() {
   std::string topic, payload;
   while (this->worker_.pop_message(topic, payload)) {
     ESP_LOGD(TAG, "cloud -> MCU %s: %s", topic.c_str(), payload.c_str());
-    this->emulator_.mqtt_receive(topic, payload);
+    if (!this->emulator_.mqtt_receive(topic, payload))
+      ESP_LOGW(TAG, "Message for the MCU on %s dropped", topic.c_str());
   }
   uint32_t id;
   HttpResult result;
@@ -246,17 +284,17 @@ static const char *mode_name(CloudMode m) {
   return m == CloudMode::FORWARD ? "forward" : m == CloudMode::LOCAL ? "local" : "auto";
 }
 
-void HameAtComponent::send_to_mcu(const std::string &payload, const std::string &topic) {
+bool HameAtComponent::send_to_mcu(const std::string &payload, const std::string &topic) {
   std::string t = topic;
   if (t.empty()) {
     const auto &topics = this->emulator_.mqtt_topics();
     if (topics.empty()) {
       ESP_LOGW(TAG, "MCU has no MQTT subscription yet; message dropped");
-      return;
+      return false;
     }
     t = topics.front();
   }
-  this->emulator_.mqtt_receive(t, payload);
+  return this->emulator_.mqtt_receive(t, payload);
 }
 
 void HameAtComponent::ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_t uuid) {
@@ -269,6 +307,11 @@ void HameAtComponent::ble_write_to_mcu(const std::vector<uint8_t> &data, uint16_
 
 WifiStatus HameAtComponent::wifi_status() {
   WifiStatus st;
+  uint8_t mac[6];
+  get_mac_address_raw(mac);
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  st.mac = buf;
   st.connected = wifi::global_wifi_component != nullptr && wifi::global_wifi_component->is_connected();
   if (!st.connected)
     return st;
@@ -280,23 +323,122 @@ WifiStatus HameAtComponent::wifi_status() {
   st.gateway = ip_str(WiFi.gatewayIP());
   st.netmask = ip_str(WiFi.subnetMask());
   st.dns = ip_str(WiFi.dnsIP(0));
-  uint8_t mac[6];
-  get_mac_address_raw(mac);
-  char buf[18];
-  snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  st.mac = buf;
   return st;
 }
 
-void HameAtComponent::wifi_credentials(const std::string &ssid, const std::string & /*password*/) {
-  // ESPHome owns the station; app provisioning does not change it.
-  const std::string current = this->wifi_status().ssid;
-  if (ssid == current) {
-    ESP_LOGI(TAG, "App set up Wi-Fi '%s' (the network ESPHome is on)", ssid.c_str());
-  } else {
-    ESP_LOGW(TAG, "App set up Wi-Fi '%s', ignored: ESPHome manages Wi-Fi (on '%s'); change it in the YAML",
-             ssid.c_str(), current.c_str());
+void HameAtComponent::scan_wifi_() {
+  this->scan_ms_ = millis();
+  wifi::global_wifi_component->set_keep_scan_results(true);  // all, not only configured networks
+  wifi::global_wifi_component->start_scanning();
+}
+
+std::string HameAtComponent::sta_ssid_() {
+  // ESPHome has none selected while it scans again after a failure.
+  const std::string ssid = wifi::global_wifi_component->get_sta().get_ssid().str();
+  if (!ssid.empty())
+    this->last_sta_ = ssid;
+  return this->last_sta_;
+}
+
+std::vector<WifiStatus> HameAtComponent::wifi_networks() {
+  std::vector<WifiStatus> found;
+  auto *wifi = wifi::global_wifi_component;
+  if (wifi->has_sta()) {
+    // Not in range, or the wrong password. ESPHome uses the scanner; the name
+    // is enough for the device to go on.
+    found.resize(1);
+    found[0].ssid = this->sta_ssid_();
+    found[0].bssid = "00:00:00:00:00:00";
+    found[0].rssi = -90;
+    found[0].channel = 1;
+    return found;
   }
+  static constexpr size_t MAX_NETWORKS = 12;
+  static constexpr uint32_t SCAN_AGAIN_MS = 15000;
+  for (const auto &ap : wifi->get_scan_result()) {
+    if (ap.get_is_hidden())
+      continue;
+    // Strongest first, each name once.
+    const std::string name = ap.get_ssid().str();
+    size_t at = 0;
+    while (at < found.size() && found[at].ssid != name && found[at].rssi >= ap.get_rssi())
+      at++;
+    if (at < found.size() && found[at].rssi >= ap.get_rssi())
+      continue;
+    WifiStatus st;
+    st.ssid = name;
+    char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+    format_mac_addr_upper(ap.get_bssid().data(), mac);
+    st.bssid = mac;
+    st.rssi = ap.get_rssi();
+    st.channel = ap.get_channel();
+    st.open = !ap.get_with_auth();
+    found.insert(found.begin() + at, st);
+    for (size_t j = at + 1; j < found.size(); j++) {
+      if (found[j].ssid == st.ssid) {
+        found.erase(found.begin() + j);
+        break;
+      }
+    }
+    if (found.size() > MAX_NETWORKS)
+      found.pop_back();
+  }
+  if (millis() - this->scan_ms_ > SCAN_AGAIN_MS)  // for the next time
+    this->scan_wifi_();
+  return found;
+}
+
+bool HameAtComponent::wifi_credentials(const std::string &ssid, const std::string &password) {
+  // Wi-Fi setup over Bluetooth, from the app or tools/fc41d-ble-flasher.html.
+  // The meters and the micro inverter also send a test network of their
+  // maker's by themselves, and a B2500 "hellow" when it is reset.
+  // An HMG and a Venus go back to the last network by themselves if the new
+  // one does not work, maybe after the phone has gone.
+  const std::string current = this->wifi_status().ssid;
+  const bool back = current.empty() && ssid == this->last_network_;
+  if (ssid.empty() || ssid == "hellow" || !(this->emulator_.ble_session() || back)) {
+    ESP_LOGD(TAG, "Wi-Fi '%s' ignored: not set up over Bluetooth", ssid.c_str());
+    return false;
+  }
+  if (current == ssid)
+    return false;  // already there, whatever the password
+  auto *wifi = wifi::global_wifi_component;
+  const uint32_t hash = fnv1_hash(ssid + '\n' + password);
+  const wifi::WiFiAP sta = wifi->get_sta();
+  if (hash == this->credentials_hash_ || (sta.get_ssid() == ssid && sta.get_password() == password))
+    return false;  // repeated while joining
+  this->credentials_hash_ = hash;
+  this->last_sta_ = ssid;
+  if (!current.empty())
+    this->last_network_ = current;
+  ESP_LOGI(TAG, "Wi-Fi '%s' set up over Bluetooth", ssid.c_str());
+  wifi->set_keep_scan_results(false);
+  wifi->save_wifi_sta(ssid, password);
+  wifi->disable();
+#ifdef USE_BK72XX
+  // The SDK derives the key in a thread of its own, for a second. A join that
+  // needs it before it is there can miss it, and does nothing until ESPHome
+  // gives up after 46 s; an HMG has gone back to the last network by then. So
+  // derive it first: the SDK keeps it.
+  if (!password.empty())
+    wpa_psk_request(reinterpret_cast<uint8_t *>(const_cast<char *>(ssid.data())), ssid.size(),
+                    const_cast<char *>(password.c_str()), nullptr, 0);
+#endif
+  this->join_ms_ = millis();
+  this->set_interval("join", 50, [this]() {
+#ifdef USE_BK72XX
+    if (wpa_psk_cal_pending() && millis() - this->join_ms_ < 5000)
+      return;
+#endif
+    this->cancel_interval("join");
+#ifdef USE_BK72XX
+    // LibreTiny does not notice that a scan ended with the radio, and would not
+    // start the next one.
+    WiFi.scanDelete();
+#endif
+    wifi::global_wifi_component->enable();
+  });
+  return true;
 }
 
 void HameAtComponent::ble_advertise(const std::string &name, uint16_t service,
@@ -304,7 +446,12 @@ void HameAtComponent::ble_advertise(const std::string &name, uint16_t service,
 #ifdef USE_BK72XX_BLE_SERVER
   if (this->ble_ != nullptr) {
     ESP_LOGI(TAG, "MCU set up BLE: '%s', service 0x%04X", name.c_str(), service);
-    this->ble_->start_advertising(name);
+    this->ble_window_.start(millis());
+    if (!this->ble_closed_)
+      this->ble_->start_advertising(name);
+    this->ble_active_ = true;
+    this->ble_stopped_ = false;
+    this->save_ble_(true);
     return;
   }
 #endif
@@ -315,7 +462,46 @@ void HameAtComponent::ble_stop_advertising() {
 #ifdef USE_BK72XX_BLE_SERVER
   if (this->ble_ != nullptr)
     this->ble_->stop_advertising();
+  // Saved only at a restart, to spare the flash.
+  this->ble_stopped_ = true;
+  this->ble_active_ = false;
 #endif
+}
+
+#ifdef USE_BK72XX_BLE_SERVER
+void HameAtComponent::update_ble_window_(uint32_t now) {
+  if (this->ble_ == nullptr)
+    return;
+  const bool closed =
+      !this->ble_window_.open(now, this->ble_->is_connected(), !wifi::global_wifi_component->has_sta());
+  if (closed == this->ble_closed_)
+    return;
+  this->ble_closed_ = closed;
+  ESP_LOGI(TAG, "Bluetooth %s", closed ? "off until the next start" : "on");
+  // The MCU is not told: to it, nobody connects.
+  if (closed) {
+    this->ble_->stop_advertising();
+    this->ble_->disconnect();
+  } else if (this->ble_active_) {
+    this->ble_->start_advertising(this->emulator_.ble_name());
+  }
+}
+#endif
+
+void HameAtComponent::save_ble_(bool advertising) {
+  BleSetup setup{}, saved{};
+  strncpy(setup.name, this->emulator_.ble_name().c_str(), sizeof(setup.name) - 1);
+  setup.service = this->emulator_.ble_service();
+  setup.advertising = advertising;
+  if (this->ble_pref_.load(&saved) && memcmp(&saved, &setup, sizeof(setup)) == 0)
+    return;
+  this->ble_pref_.save(&setup);
+  global_preferences->sync();
+}
+
+void HameAtComponent::on_shutdown() {
+  if (this->ble_stopped_)
+    this->save_ble_(false);
 }
 
 void HameAtComponent::ble_notify(uint16_t uuid, const std::vector<uint8_t> &data) {
@@ -347,6 +533,67 @@ void HameAtComponent::mqtt_subscribed(const std::string &topic) {
   this->mcu_subscribed_ms_ = millis();
   if (this->worker_started_)
     this->worker_.subscribe(topic);
+  this->mqtt_unsaved_ = true;
+}
+
+void HameAtComponent::save_mqtt_() {
+  const MqttSession &s = this->emulator_.mqtt_session();
+  auto record = std::make_unique<MqttRecord>();
+  *record = {};
+  record->port = s.port;
+  record->keepalive = s.keepalive;
+  record->ssl_ctx = s.ssl_ctx;
+  record->ssl = s.ssl;
+  record->version = s.version;
+  size_t used = 0;
+  auto put = [&](const std::string &text) {
+    if (used + text.size() + 1 < sizeof(record->text))
+      memcpy(record->text + used, text.c_str(), text.size());
+    used += text.size() + 1;
+  };
+  for (const std::string *text : {&s.host, &s.client_id, &s.username, &s.password})
+    put(*text);
+  for (const auto &topic : this->emulator_.mqtt_topics())
+    put(topic);
+  if (used >= sizeof(record->text))
+    return;  // an empty text ends the list
+  auto saved = std::make_unique<MqttRecord>();
+  // Written if it changed, but not again and again for an MCU that uses a new
+  // id each time.
+  if (this->mqtt_pref_.load(saved.get()) && memcmp(saved.get(), record.get(), sizeof(MqttRecord)) == 0)
+    return;
+  if (this->mqtt_saves_ >= 5)
+    return;
+  this->mqtt_saves_++;
+  this->mqtt_pref_.save(record.get());
+  global_preferences->sync();
+}
+
+void HameAtComponent::load_mqtt_() {
+  this->mqtt_pref_ = global_preferences->make_preference<MqttRecord>(MQTT_PREF_KEY);
+  auto record = std::make_unique<MqttRecord>();
+  if (!this->mqtt_pref_.load(record.get()))
+    return;
+  record->text[sizeof(record->text) - 1] = '\0';
+  MqttSession s;
+  s.port = record->port;
+  s.keepalive = record->keepalive;
+  s.ssl_ctx = record->ssl_ctx;
+  s.ssl = record->ssl != 0;
+  s.version = record->version;
+  const char *at = record->text, *end = record->text + sizeof(record->text);
+  auto take = [&]() {
+    std::string text = at < end ? at : "";
+    at += text.size() + 1;
+    return text;
+  };
+  for (std::string *text : {&s.host, &s.client_id, &s.username, &s.password})
+    *text = take();
+  std::vector<std::string> topics;
+  for (std::string topic = take(); !topic.empty(); topic = take())
+    topics.push_back(topic);
+  if (!topics.empty())
+    this->emulator_.restore_mqtt(s, topics);
 }
 
 void HameAtComponent::mqtt_publish(const std::string &topic, const std::string &payload, bool retain) {
@@ -617,20 +864,85 @@ void HameAtComponent::service_sockets_() {
   }
 }
 
+// The MCU uploads its certificates only when it starts itself. The stock module
+// has them in flash; without them, the cloud link would stay down after every
+// restart of the module alone (update, watchdog, reboot_timeout).
+static const char *const CERT_KINDS[] = {"CA", "User Cert", "User Key"};
+static constexpr uint32_t CERT_PREF_KEY = 0x48414D45;  // "HAME": the records; +1..+3: the texts
+static constexpr size_t CERT_SIZE_MAX = 3072;          // has to fit into a 4 KB sector of the storage
+
+static int cert_index(const std::string &kind) {
+  for (size_t i = 0; i < sizeof(CERT_KINDS) / sizeof(CERT_KINDS[0]); i++) {
+    if (kind == CERT_KINDS[i])
+      return i;
+  }
+  return -1;
+}
+
+void HameAtComponent::load_certs_() {
+  this->cert_records_pref_ = global_preferences->make_preference(sizeof(this->cert_records_), CERT_PREF_KEY);
+  if (!this->cert_records_pref_.load(&this->cert_records_))
+    memset(this->cert_records_, 0, sizeof(this->cert_records_));
+  std::string pems[CERTS];
+  bool complete = true;
+  for (size_t i = 0; i < CERTS; i++) {
+    const CertRecord &r = this->cert_records_[i];
+    this->cert_prefs_[i] = global_preferences->make_preference(r.size, CERT_PREF_KEY + 1 + i);
+    if (r.size != 0 && r.size <= CERT_SIZE_MAX) {
+      pems[i].resize(r.size);
+      if (!this->cert_prefs_[i].load(reinterpret_cast<uint8_t *>(&pems[i][0]), r.size) ||
+          Fc41dEmulator::cert_checksum(pems[i]) != r.checksum)
+        pems[i].clear();
+    }
+    complete = complete && !pems[i].empty();
+  }
+  // The B2500 looks at the key only: without the full set, let it upload all.
+  if (!complete)
+    return;
+  for (size_t i = 0; i < CERTS; i++) {
+    this->emulator_.restore_cert(CERT_KINDS[i], pems[i]);
+    if (this->worker_started_)
+      this->worker_.set_credential(CERT_KINDS[i], std::move(pems[i]));
+  }
+}
+
+void HameAtComponent::save_cert_record_(size_t index, const CertRecord &record) {
+  this->cert_records_[index] = record;
+  this->cert_records_pref_.save(&this->cert_records_);
+}
+
 void HameAtComponent::ssl_cert(const std::string &kind, const std::vector<uint8_t> &data) {
   ESP_LOGD(TAG, "MCU uploaded %s (%u bytes)", kind.c_str(), (unsigned) data.size());
-  if (kind != "CA" && kind != "User Cert" && kind != "User Key") {
+  const int index = cert_index(kind);
+  if (index < 0) {
     ESP_LOGW(TAG, "Unknown certificate kind '%s'", kind.c_str());
     return;
   }
+  // Written at once (if it changed): the MCU waits for the answer, and a copy
+  // that waits for the next regular write would take RAM from the handshake.
+  const bool fits = !data.empty() && data.size() <= CERT_SIZE_MAX;
+  bool saved = fits && this->cert_prefs_[index].save(data.data(), data.size());
+  const uint16_t checksum = Fc41dEmulator::cert_checksum(std::string(data.begin(), data.end()));
+  this->save_cert_record_(index, saved ? CertRecord{static_cast<uint16_t>(data.size()), checksum} : CertRecord{});
+  saved = this->cert_records_pref_.sync() && saved;
+  if (!saved)
+    ESP_LOGW(TAG, "%s not saved: after a restart of the module it is missing until the MCU restarts", kind.c_str());
   // Only the net worker keeps them (for the cloud link): RAM is short, and
   // the TLS handshake with a client certificate needs every KB.
   if (this->worker_started_)
     this->worker_.set_credential(kind, std::string(data.begin(), data.end()));
 }
 
+void HameAtComponent::ssl_cert_deleted(const std::string &kind) {
+  // Written with the next upload, or soon: mostly the same one comes back.
+  const int index = cert_index(kind);
+  if (index >= 0)
+    this->save_cert_record_(index, CertRecord{});
+}
+
 void HameAtComponent::module_restart() {
   ESP_LOGI(TAG, "MCU restarted the module");
+  this->ble_window_.restart();
   if (this->worker_started_)
     this->worker_.clear_session();
 }

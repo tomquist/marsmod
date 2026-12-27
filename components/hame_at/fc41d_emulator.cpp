@@ -64,6 +64,23 @@ bool Fc41dEmulator::topic_matches(const std::string &filter, const std::string &
 // Timers, power and Wi-Fi
 // ---------------------------------------------------------------------------
 
+// MQTT messages held back until the MCU listens: how often to look again, how
+// long after a command and after the previous message, how long at most, how
+// many, how long a request may take, and how long the MCU has to read the
+// result (the HMI takes 1 s). After it has read, it ignores messages until it
+// goes on with its next command (Venus: 1.3-2.4 s), so wait for that one.
+static constexpr uint32_t MQTT_HELD_MS = 20;
+static constexpr uint32_t MQTT_QUIET_MS = 100;
+static constexpr uint32_t MQTT_GAP_MS = 400;
+static constexpr uint32_t MQTT_WAIT_MAX_MS = 5000;
+static constexpr size_t MQTT_HELD_MAX = 16;
+static constexpr uint32_t HTTP_HOLD_MAX_MS = 12000;
+static constexpr uint32_t HTTP_READ_WAIT_MS = 2000;
+static constexpr uint32_t HTTP_READ_DONE_MS = 2500;
+// Received datagrams kept for the MCU to read, per socket.
+static constexpr size_t UDP_BUFFER_MAX = 4096;
+static constexpr size_t UDP_DATAGRAMS_MAX = 32;
+
 void Fc41dEmulator::later_(uint32_t ms, std::function<void()> fn) {
   this->timers_.push_back({this->now_ + ms, this->epoch_, std::move(fn)});
 }
@@ -71,6 +88,11 @@ void Fc41dEmulator::later_(uint32_t ms, std::function<void()> fn) {
 void Fc41dEmulator::feed(const uint8_t *data, size_t len, uint32_t now_ms) {
   this->now_ = now_ms;
   this->last_rx_ms_ = now_ms;
+  // A starting module is deaf. The CT003 sends AT+QRST and then AT until it is
+  // answered; if that happens before "ready", it takes "ready" for a crash and
+  // starts over.
+  if (!this->booted_)
+    return;
   this->engine_.feed(data, len, now_ms);
 }
 
@@ -81,8 +103,10 @@ void Fc41dEmulator::reset_state_() {
   this->wifi_up_ = this->got_ip_ = false;
   this->wifi_asked_ = this->join_pending_ = false;
   this->reannounced_ = 0;
+  this->mqtt_opened_ = false;
+  this->mqtt_hints_ = 0;
   this->net_used_ms_ = 0;
-  this->ble_init_ = this->ble_advertising_ = false;
+  this->ble_init_ = this->ble_advertising_ = this->ble_stopped_ = false;
   if (this->engine_.get_mode() == AtEngine::Mode::TRANSPARENT)
     this->engine_.exit_transparent();
   this->tran_buf_.clear();
@@ -97,19 +121,21 @@ void Fc41dEmulator::reset_state_() {
   this->mqtt_open_ = this->mqtt_conn_ = false;
   this->mqtt_topics_.clear();
   this->mqtt_session_ = MqttSession{};
-  this->http_busy_ = false;
+  this->http_busy_ = this->http_unread_ = false;
+  this->http_read_wait_ = 0;
+  this->mqtt_held_.clear();
   for (auto &kv : this->sockets_)
     this->backend_->socket_close(kv.first);
   this->sockets_.clear();
   // Certificates live in the module's flash: they survive a reset.
 }
 
-void Fc41dEmulator::power_on(uint32_t now_ms) {
+void Fc41dEmulator::power_on(uint32_t now_ms, uint32_t boot_ms) {
   this->now_ = now_ms;
   this->reset_state_();
   this->boot_ms_ = now_ms;
   this->last_rx_ms_ = now_ms;
-  this->later_(BOOT_MS, [this]() {
+  this->later_(boot_ms, [this]() {
     this->booted_ = true;
     this->engine_.send_line("ready");
   });
@@ -154,6 +180,7 @@ void Fc41dEmulator::flush_tran_(bool all) {
 void Fc41dEmulator::wifi_tick_() {
   if (!this->booted_)
     return;
+  this->ble_resume_();
   const bool quiet = this->engine_.get_mode() == AtEngine::Mode::LINE;
   const uint32_t idle = this->now_ - this->last_rx_ms_;
   if (!this->backend_->wifi_status().connected) {
@@ -168,29 +195,68 @@ void Fc41dEmulator::wifi_tick_() {
       this->announce_wifi_();
     return;
   }
+  // The module restarted without the MCU: a B2500 goes on as if its MQTT
+  // session were still there (with the stock module as well) and never opens a
+  // new one. Tell it that the session is gone.
+  if (this->got_ip_ && !this->mqtt_opened_ && this->mqtt_hints_ < MQTT_HINT_MAX && quiet && idle >= MQTT_QUIET_MS &&
+      this->now_ - this->ip_ms_ >= MQTT_HINT_MS * (this->mqtt_hints_ + 1u)) {
+    this->mqtt_hints_++;
+    this->hint_ms_ = this->now_;
+    this->engine_.send_line("+QMTSTAT: 0,1");
+  }
+  // One that still does nothing (B2500 V121 to V124) keeps the session it had.
+  if (this->mqtt_saved_ != nullptr && this->got_ip_ && !this->mqtt_opened_ && this->mqtt_hints_ > 0 && quiet &&
+      idle >= MQTT_QUIET_MS && this->now_ - this->hint_ms_ >= MQTT_RESUME_MS)
+    this->mqtt_resume_();
   // The MCU never used the network after GOT_IP: it probably missed the URC.
   // Announce again, as a module does after a reconnect.
   if (this->got_ip_ && this->reannounced_ < REANNOUNCE_MAX && static_cast<int32_t>(this->net_used_ms_ - this->ip_ms_) < 0 &&
       this->now_ - this->ip_ms_ >= REANNOUNCE_MS && quiet && idle >= WIFI_IDLE_MS) {
     this->reannounced_++;
     this->got_ip_ = false;
+    this->ip_ms_ = this->now_;
     this->engine_.send_bare_line("+QSTASTAT:WLAN_CONNECTED");
     this->later_(DHCP_MS, [this]() {
       this->got_ip_ = true;
-      this->ip_ms_ = this->now_;
       this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
     });
   }
 }
 
+void Fc41dEmulator::ble_resume_() {
+  if (!this->ble_restored_ || this->now_ - this->boot_ms_ < BLE_RESUME_MS ||
+      this->engine_.get_mode() != AtEngine::Mode::LINE || this->now_ - this->last_rx_ms_ < MQTT_QUIET_MS)
+    return;
+  this->ble_restored_ = false;
+  this->ble_init_ = this->ble_advertising_ = true;
+  this->backend_->ble_advertise(this->ble_name_, this->ble_service_, this->ble_chars_);
+  // A phone that was connected at the restart is gone.
+  if (!this->ble_session_)
+    this->engine_.send_bare_line("+QBLESTAT:DISCONNECTED");
+}
+
+void Fc41dEmulator::mqtt_resume_() {
+  auto saved = std::move(this->mqtt_saved_);
+  this->mqtt_opened_ = this->mqtt_open_ = this->mqtt_conn_ = true;
+  this->net_used_();
+  this->mqtt_session_ = std::move(saved->session);
+  this->mqtt_topics_ = std::move(saved->topics);
+  this->backend_->mqtt_connected(this->mqtt_session_);
+  for (const auto &topic : this->mqtt_topics_)
+    this->backend_->mqtt_subscribed(topic);
+}
+
 void Fc41dEmulator::announce_wifi_() {
+  // The network is there: only the GOT_IP URC takes its time. A B2500 that polls
+  // the station state opens MQTT before that, and power-cycles the module if it
+  // fails (V226.5, HMJ-1 V110).
   this->wifi_up_ = true;
+  this->ip_ms_ = this->now_;
   this->engine_.send_bare_line("+QSTASTAT:WLAN_CONNECTED");
   this->later_(DHCP_MS, [this]() {
     if (!this->wifi_up_)
       return;
     this->got_ip_ = true;
-    this->ip_ms_ = this->now_;
     this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
   });
 }
@@ -233,7 +299,7 @@ void Fc41dEmulator::ble_connected(bool connected) {
     return;
   this->ble_session_ = connected;
   if (connected) {
-    this->ble_advertising_ = false;
+    // Still advertising to the MCU: it goes on by itself after the connection.
     this->ble_mtu_ = 23;
     // Stock module: no leading CRLF; "+QBLEMTU:<512>" follows once the
     // central has negotiated (see ble_mtu()).
@@ -256,6 +322,10 @@ void Fc41dEmulator::ble_mtu(uint16_t mtu) {
     this->engine_.send_bare_line("+QBLEMTU:<" + std::to_string(mtu) + ">");  // brackets and all
 }
 
+void Fc41dEmulator::restore_cert(const std::string &kind, const std::string &pem) {
+  this->certs_[kind] = CertInfo{pem.size(), cert_checksum(pem)};
+}
+
 bool Fc41dEmulator::mqtt_receive(const std::string &topic, const std::string &payload) {
   if (!this->mqtt_conn_)
     return false;
@@ -268,11 +338,63 @@ bool Fc41dEmulator::mqtt_receive(const std::string &topic, const std::string &pa
   }
   if (!subscribed)
     return false;
+  // An MCU loses messages that arrive in the middle of an HTTP exchange (and
+  // the HTTP result with them: B2500, HMI), just after a command, or several at
+  // once. The stock module sends them regardless; with our own polls that would
+  // happen often, so they wait for a quiet moment, one at a time.
+  if (this->mqtt_held_.empty() && this->mcu_listens_(0)) {
+    this->mqtt_send_urc_(topic, payload);
+    return true;
+  }
+  // A repeated poll. Only right after its like: "on, off, on" has to stay.
+  if (!this->mqtt_held_.empty() && this->mqtt_held_.back().topic == topic && this->mqtt_held_.back().payload == payload)
+    return true;
+  if (this->mqtt_held_.size() >= MQTT_HELD_MAX)
+    return false;
+  this->mqtt_held_.push_back({topic, payload, this->now_});
+  if (this->mqtt_held_.size() == 1)
+    this->later_(MQTT_HELD_MS, [this]() { this->mqtt_release_(); });
+  return true;
+}
+
+bool Fc41dEmulator::mcu_listens_(uint32_t waited_ms) const {
+  // Never into data the MCU is sending or a phone's transparent link.
+  if (this->engine_.get_mode() != AtEngine::Mode::LINE || this->now_ - this->mqtt_sent_ms_ < MQTT_GAP_MS)
+    return false;
+  if (this->http_busy_ && this->now_ - this->http_since_ < HTTP_HOLD_MAX_MS)
+    return false;
+  const bool http_wait = this->http_read_wait_ != 0 && this->now_ - this->http_done_ < this->http_read_wait_;
+  if (http_wait && !this->http_read_)
+    return false;  // the result is waiting to be read
+  if (waited_ms >= MQTT_WAIT_MAX_MS)
+    return true;  // an MCU that never pauses: as the stock module does
+  if (http_wait && this->engine_.get_command_count() == this->http_read_command_)
+    return false;
+  return this->now_ - this->last_rx_ms_ >= MQTT_QUIET_MS;
+}
+
+void Fc41dEmulator::mqtt_release_() {
+  if (!this->mqtt_conn_) {
+    this->mqtt_held_.clear();  // the session they came on is gone
+    return;
+  }
+  if (this->mqtt_held_.empty())
+    return;
+  if (this->mcu_listens_(this->now_ - this->mqtt_held_.front().since)) {
+    auto m = std::move(this->mqtt_held_.front());
+    this->mqtt_held_.pop_front();
+    this->mqtt_send_urc_(m.topic, m.payload);
+  }
+  if (!this->mqtt_held_.empty())
+    this->later_(MQTT_HELD_MS, [this]() { this->mqtt_release_(); });
+}
+
+void Fc41dEmulator::mqtt_send_urc_(const std::string &topic, const std::string &payload) {
+  this->mqtt_sent_ms_ = this->now_;
   // QoS 0 deliveries carry message id 0 (stock module).
   char hdr[48];
   snprintf(hdr, sizeof(hdr), "+QMTRECV: 0,%u,\"", 0u);
   this->engine_.send_line(std::string(hdr) + topic + "\"," + std::to_string(payload.size()) + ",\"" + payload + "\"");
-  return true;
 }
 
 void Fc41dEmulator::socket_received(int id, const std::string &data, const std::string &ip, int port) {
@@ -291,10 +413,16 @@ void Fc41dEmulator::socket_received(int id, const std::string &data, const std::
   } else if (s.spec.mode == 2) {
     this->engine_.send_raw(data);
   } else {
+    bool udp = s.spec.kind == "UDP SERVICE";
+    // Stock module: announced once until everything is read.
+    bool announce = !udp || s.datagrams.empty();
+    if (udp && (s.datagrams.size() >= UDP_DATAGRAMS_MAX || s.rx.size() + data.size() > UDP_BUFFER_MAX))
+      return;  // the MCU does not read: datagrams get lost, memory must not
     s.rx += data;
-    s.rx_ip = ip;
-    s.rx_port = port;
-    this->engine_.send_line("+QIURC: \"recv\"," + std::to_string(id));
+    if (udp)
+      s.datagrams.push_back({data.size(), ip, port});
+    if (announce)
+      this->engine_.send_line("+QIURC: \"recv\"," + std::to_string(id));
   }
 }
 
@@ -309,8 +437,8 @@ void Fc41dEmulator::socket_closed(int id) {
 void Fc41dEmulator::socket_sent_(Socket &s, const std::string &data, const std::string &ip, int port) {
   s.tx_total += data.size();
   this->backend_->socket_send(s.spec.id, data, ip, port);
-  // "+QISEND: <n>" then OK, as the firmware emulator answers (unverified).
-  this->engine_.send_line("+QISEND: " + std::to_string(data.size()));
+  // "+QISEND: <n>" then OK, as the stock module answers.
+  this->engine_.send_bare_line("+QISEND: " + std::to_string(data.size()));
   this->engine_.ok();
 }
 
@@ -337,14 +465,18 @@ void Fc41dEmulator::register_handlers_() {
   });
   e.on("QVERSION", [this](AtEngine &e, const AtCommand &) {
     // The MCU reports the part after "_" to the cloud as fcv (e.g. 202409090159).
-    e.send_line("+QVERSION:" + this->version_);
+    e.send_bare_line("+QVERSION:" + this->version_);
     e.ok();
   });
   e.on("QRST", [this](AtEngine &e, const AtCommand &) {
     e.ok();
-    // The module stops at once: output it had queued is lost.
+    // The module stops at once: output it had queued is lost, and so is what
+    // the MCU sends until "ready".
+    this->booted_ = false;
+    e.discard_input();
     this->epoch_++;
     this->timers_.clear();
+    this->mqtt_saved_.reset();
     this->backend_->module_restart();
     this->later_(QRST_MS, [this]() { this->power_on(this->now_); });
   });
@@ -355,7 +487,7 @@ void Fc41dEmulator::register_handlers_() {
                            "QSOFTAPSTOP", "QICFG", "QSSLCFG"})
     e.on(name, [](AtEngine &e, const AtCommand &) { e.ok(); });
   e.on("QWLMAC", [this](AtEngine &e, const AtCommand &) {
-    e.send_line("+QWLMAC:" + lower_mac(this->backend_->wifi_status().mac));
+    e.send_bare_line("+QWLMAC:" + lower_mac(this->backend_->wifi_status().mac));
     e.ok();
   });
   // Hame's TCP tunnel extension: not supported (no B2500 image uses it).
@@ -367,36 +499,37 @@ void Fc41dEmulator::register_handlers_() {
   // ---------------------------------------------------------------- Wi-Fi
   auto creds = [this](AtEngine &e, const AtCommand &cmd) {
     if (cmd.kind != AtCommand::Kind::SET) {
-      e.send_line("+QSTAAPINFO: \"" + this->backend_->wifi_status().ssid + "\"");
+      e.send_bare_line("+QSTAAPINFO: \"" + this->backend_->wifi_status().ssid + "\"");
       e.ok();
       return;
     }
-    this->backend_->wifi_credentials(cmd.arg(0), cmd.arg(1));
+    // Unquoted, so a password can hold commas.
+    std::string password = raw_arg_tail(cmd.raw_args, 1);
+    if (password.size() >= 2 && password.front() == '"' && password.back() == '"')
+      password = password.substr(1, password.size() - 2);
+    const bool joining = this->backend_->wifi_credentials(cmd.arg(0), password);
     e.ok();
-    if (this->wifi_up_) {
-      // ESPHome owns the radio and keeps its station, so stay up. A "rejoin"
-      // with the station down made Wi-Fi setup from the app fail: the B2500
-      // asks QGETWIFISTATE 0.1 s after OK (ERROR while down) and repeats the
-      // command every 1.5 s, which restarted the rejoin each time. Only the
-      // join URCs are repeated, for firmwares that wait for them.
-      this->later_(REJOIN_URC_MS, [this]() {
-        if (!this->wifi_up_)
-          return;
-        this->engine_.send_bare_line("+QSTASTAT:WLAN_CONNECTED");
-        this->later_(DHCP_MS, [this]() {
-          if (this->got_ip_)
-            this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
-        });
-      });
+    if (joining) {
+      if (this->wifi_up_)
+        this->wifi_lost_();
+      this->join_pending_ = true;  // the status may still be that of the old network
+      this->later_(WIFI_JOIN_MS, [this]() { this->join_pending_ = false; });
       return;
     }
-    // Not up yet: announce once ESPHome's station is.
-    this->wifi_up_ = this->got_ip_ = false;
-    this->join_pending_ = true;
-    this->later_(WIFI_JOIN_MS, [this]() {
-      this->join_pending_ = false;
-      if (this->backend_->wifi_status().connected)
-        this->announce_wifi_();
+    // The network it is on, one it ignores, or a repetition while joining: a
+    // B2500 repeats the command every 0.5 to 1.5 s until QGETWIFISTATE, asked
+    // right after OK, does not say ERROR. So stay up, and repeat only the join
+    // URCs, for firmwares that wait for them.
+    if (!this->wifi_up_)
+      return;
+    this->later_(REJOIN_URC_MS, [this]() {
+      if (!this->wifi_up_)
+        return;
+      this->engine_.send_bare_line("+QSTASTAT:WLAN_CONNECTED");
+      this->later_(DHCP_MS, [this]() {
+        if (this->got_ip_)
+          this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
+      });
     });
   };
   e.on("QSTAAPINFODEF", creds);
@@ -408,7 +541,7 @@ void Fc41dEmulator::register_handlers_() {
   });
   e.on("QSTAST", [this](AtEngine &e, const AtCommand &) {
     this->wifi_asked_ = true;
-    e.send_line(std::string("+QSTAST:") + (this->wifi_up_ ? "STATION_UP" : "STATION_DOWN"));
+    e.send_bare_line(std::string("+QSTAST:") + (this->wifi_up_ ? "STATION_UP" : "STATION_DOWN"));
     e.ok();
   });
   e.on("QGETWIFISTATE", [this](AtEngine &e, const AtCommand &) {
@@ -426,45 +559,52 @@ void Fc41dEmulator::register_handlers_() {
     char buf[192];
     snprintf(buf, sizeof(buf), "+QGETWIFISTATE:ssid=%s,bssid=%s,rssi=%d,channel=%d,cipher_type=CCMP", st.ssid.c_str(),
              lower_mac(st.bssid).c_str(), st.rssi, st.channel);
-    e.send_line(buf);
+    e.send_bare_line(buf);
     e.ok();
   });
   e.on("QGETIP", [this](AtEngine &e, const AtCommand &) {
     this->wifi_asked_ = true;
-    if (!this->got_ip_) {
-      e.send_line("+QGETIP:ip:0.0.0.0,gate:0.0.0.0,mask:0.0.0.0,dns:0.0.0.0");  // stock module
+    if (!this->wifi_up_) {
+      e.send_bare_line("+QGETIP:ip:0.0.0.0,gate:0.0.0.0,mask:0.0.0.0,dns:0.0.0.0");  // stock module
       e.ok();
       return;
     }
     WifiStatus st = this->backend_->wifi_status();
-    e.send_line("+QGETIP:ip:" + st.ip + ",gate:" + st.gateway + ",mask:" + st.netmask + ",dns:" + st.dns);
+    e.send_bare_line("+QGETIP:ip:" + st.ip + ",gate:" + st.gateway + ",mask:" + st.netmask + ",dns:" + st.dns);
     e.ok();
   });
   e.on("QWSCAN", [this](AtEngine &e, const AtCommand &) {
-    WifiStatus st = this->backend_->wifi_status();
-    if (st.connected)
-      e.send_line("+QWSCAN:\"" + st.ssid + "\",3," + std::to_string(st.rssi) + ",\"" + st.bssid + "\"," +
-                  std::to_string(st.channel));
+    std::vector<WifiStatus> found{this->backend_->wifi_status()};
+    if (!found[0].connected)
+      found = this->backend_->wifi_networks();
+    // stock module: +QWSCAN:"ssid",WPA2_AES_PSK,52,02:00:00:00:00:01,6 with 100 + rssi
+    for (const WifiStatus &st : found)
+      e.send_bare_line("+QWSCAN:\"" + st.ssid + (st.open ? "\",OPEN," : "\",WPA2_AES_PSK,") +
+                       std::to_string(100 + st.rssi) + "," + lower_mac(st.bssid) + "," + std::to_string(st.channel));
     e.ok();
   });
 
   // ---------------------------------------------------------------- BLE
   e.on("QBLEINIT", [this](AtEngine &e, const AtCommand &cmd) {
     if (cmd.kind == AtCommand::Kind::QUERY) {
-      e.send_line(std::string("+QBLEINIT: ") + (this->ble_init_ ? "2" : "0"));
+      e.send_bare_line(std::string("+QBLEINIT: ") + (this->ble_init_ ? "2" : "0"));
       e.ok();
       return;
     }
     this->ble_init_ = true;
+    this->ble_restored_ = this->ble_stopped_ = false;
     e.ok();
   });
   e.on("QBLEADDR", [this](AtEngine &e, const AtCommand &) {
-    e.send_line("+QBLEADDR:" + lower_mac(this->ble_mac_));
+    this->ble_restored_ = false;  // the first thing an MCU asks for when it sets BLE up
+    e.send_bare_line("+QBLEADDR:" + lower_mac(this->ble_mac_));
     e.ok();
   });
   e.on("QBLENAME", [this](AtEngine &e, const AtCommand &cmd) {
     if (cmd.kind == AtCommand::Kind::QUERY) {
-      e.send_line("+QBLENAME:" + this->ble_name_);
+      // Not the name from before the restart: a CT003 takes it for its own and
+      // loses its device type.
+      e.send_bare_line("+QBLENAME:" + (this->ble_named_ ? this->ble_name_ : "Quec_BT"));
       e.ok();
       return;
     }
@@ -472,6 +612,7 @@ void Fc41dEmulator::register_handlers_() {
     if (name.size() >= 2 && name.front() == '"' && name.back() == '"')
       name = name.substr(1, name.size() - 2);
     this->ble_name_ = name;
+    this->ble_named_ = true;
     e.ok();
   });
   e.on("QBLEGATTSSRV", [this](AtEngine &e, const AtCommand &cmd) {
@@ -488,11 +629,22 @@ void Fc41dEmulator::register_handlers_() {
   e.on("QBLEADVSTART", [this](AtEngine &e, const AtCommand &) {
     e.ok();
     this->ble_advertising_ = true;
+    this->ble_restored_ = this->ble_stopped_ = false;
     this->backend_->ble_advertise(this->ble_name_, this->ble_service_, this->ble_chars_);
   });
   e.on("QBLEADVSTOP", [this](AtEngine &e, const AtCommand &) {
+    if (this->ble_session_) {
+      e.error();  // stock module
+      return;
+    }
     e.ok();
-    this->ble_advertising_ = false;
+    this->ble_advertising_ = this->ble_restored_ = false;
+    this->ble_stopped_ = true;
+    this->backend_->ble_stop_advertising();
+  });
+  e.on("QBLEDEINIT", [this](AtEngine &e, const AtCommand &) {
+    e.ok();
+    this->ble_init_ = this->ble_advertising_ = this->ble_restored_ = this->ble_stopped_ = false;
     this->backend_->ble_stop_advertising();
   });
   // The stock module enters transparent mode at once, connected or not: it
@@ -538,14 +690,17 @@ void Fc41dEmulator::register_handlers_() {
   e.on("QBLESTAT", [this](AtEngine &e, const AtCommand &) {
     const char *st = this->ble_session_ ? "CONNECTED"
                      : this->ble_advertising_ ? "ADVERTISING"
+                     // With "INIT" a device whose Bluetooth was turned off in
+                     // the app sets it up and advertises again.
+                     : this->ble_stopped_ ? "NOADVERTISING"
                      : this->ble_init_ ? "INIT"
                                        : "NOINIT";
-    e.send_line(std::string("+QBLESTAT:") + st);
+    e.send_bare_line(std::string("+QBLESTAT:") + st);
     e.ok();
   });
   e.on("QBLECFGMTU", [](AtEngine &e, const AtCommand &cmd) {
     if (cmd.kind == AtCommand::Kind::QUERY)
-      e.send_line("+QBLECFGMTU: 247");
+      e.send_bare_line("+QBLECFGMTU: 247");
     e.ok();
   });
   e.on("QBLEDISCONN", [this](AtEngine &e, const AtCommand &) {
@@ -558,6 +713,7 @@ void Fc41dEmulator::register_handlers_() {
   // (cloud forwarding, if any, runs beside it in the backend).
   e.on("QMTCFG", [this](AtEngine &e, const AtCommand &cmd) {
     // AT+QMTCFG="<key>",<client>,<values...>
+    this->mqtt_saved_.reset();  // the MCU sets up a new session
     const std::string &key = cmd.arg(0);
     if (key == "ssl") {
       this->mqtt_session_.ssl = cmd.arg_int(2, 0) != 0;
@@ -573,13 +729,15 @@ void Fc41dEmulator::register_handlers_() {
     this->net_used_();
     if (cmd.kind == AtCommand::Kind::QUERY) {
       if (this->mqtt_open_)
-        e.send_line("+QMTOPEN: 0,\"" + this->mqtt_session_.host + "\"," + std::to_string(this->mqtt_session_.port));
+        e.send_bare_line("+QMTOPEN: 0,\"" + this->mqtt_session_.host + "\"," + std::to_string(this->mqtt_session_.port));
       e.ok();
       return;
     }
+    this->mqtt_opened_ = true;
+    this->mqtt_saved_.reset();
     e.ok();
     std::string idx = cmd.arg(0, "0");
-    if (!this->got_ip_) {
+    if (!this->wifi_up_) {
       this->later_(100, [this, idx]() { this->engine_.send_line("+QMTOPEN: " + idx + ",-1"); });
       return;
     }
@@ -592,7 +750,7 @@ void Fc41dEmulator::register_handlers_() {
     this->net_used_();
     if (cmd.kind == AtCommand::Kind::QUERY) {
       if (this->mqtt_open_)
-        e.send_line(std::string("+QMTCONN: 0,") + (this->mqtt_conn_ ? "3" : "1"));  // 3 = connected
+        e.send_bare_line(std::string("+QMTCONN: 0,") + (this->mqtt_conn_ ? "3" : "1"));  // 3 = connected
       e.ok();
       return;
     }
@@ -607,6 +765,7 @@ void Fc41dEmulator::register_handlers_() {
     // Otherwise commands kept going to a previous session's topic (e.g. the
     // simulator's, or the one before the app gave the device a new id).
     this->mqtt_topics_.clear();
+    this->mqtt_held_.clear();
     this->mqtt_session_.client_id = cmd.arg(1);
     this->mqtt_session_.username = cmd.arg(2);
     this->mqtt_session_.password = cmd.arg(3);
@@ -725,10 +884,11 @@ void Fc41dEmulator::register_handlers_() {
       // CRLFs between them): some firmwares (CT00x) compare the whole reply
       // with a string. Module builds 202406141323 and 202409090159 send no
       // checksum, later builds append one (seen in the firmware emulator).
-      // The B2500 looks for '"User Key",1'. Certificates are kept in RAM only,
-      // so after a module boot the MCU uploads them again.
+      // The B2500 looks for '"User Key",1'. The MCU asks only when it starts
+      // itself: after a restart of the module alone, the certificates have to
+      // be here still (restore_cert()).
       const bool with_checksum = this->cert_checksums_();
-      std::string block = "\r\n";
+      std::string block;
       for (const char *kind : {"CA", "User Cert", "User Key"}) {
         auto it = this->certs_.find(kind);
         bool have = it != this->certs_.end();
@@ -748,6 +908,7 @@ void Fc41dEmulator::register_handlers_() {
     std::string kind = cmd.arg(0);
     long op = cmd.arg_int(1, 1);
     if (op == 0 || op == 2) {
+      this->mqtt_saved_.reset();
       // Certificates are set up at MCU start: the MCU rebooted (without the
       // module). Its old MQTT session is gone on its side; until it connects
       // and subscribes again, nothing may be delivered to it (a +QMTRECV in
@@ -759,7 +920,8 @@ void Fc41dEmulator::register_handlers_() {
       }
     }
     if (op == 0) {  // delete
-      this->certs_.erase(kind);
+      if (this->certs_.erase(kind) != 0)
+        this->backend_->ssl_cert_deleted(kind);
       e.ok();
     } else if (op == 1) {  // read back
       std::string pem;
@@ -772,8 +934,16 @@ void Fc41dEmulator::register_handlers_() {
       e.ok();
     } else if (op == 2) {  // upload: CONNECT, <len> raw bytes, OK
       long len = cmd.arg_int(2, 0);
+      if (len <= 0) {
+        e.error();
+        return;
+      }
       e.send_line("CONNECT");
-      e.expect_text_data(static_cast<size_t>(len), [this, kind](AtEngine &e, std::vector<uint8_t> data) {
+      e.expect_text_data(static_cast<size_t>(len), [this, kind, len](AtEngine &e, std::vector<uint8_t> data) {
+        if (data.size() != static_cast<size_t>(len)) {
+          e.error();  // broken off: keep what was there
+          return;
+        }
         this->certs_[kind] = CertInfo{data.size(), cert_checksum(std::string(data.begin(), data.end()))};
         this->backend_->ssl_cert(kind, data);
         e.ok();
@@ -820,9 +990,11 @@ void Fc41dEmulator::register_handlers_() {
     const std::string urc = "+QHTTP" + method + ": ";
     const uint32_t ok_ms = this->now_;
     this->http_busy_ = true;
+    this->http_since_ = this->now_;
     this->http_body_.clear();
+    this->http_unread_ = false;
     this->net_used_();
-    if (!this->got_ip_) {
+    if (!this->wifi_up_) {
       this->later_(50, [this, urc]() {
         this->http_busy_ = false;
         this->engine_.send_line(urc + "1");
@@ -839,8 +1011,15 @@ void Fc41dEmulator::register_handlers_() {
                                        static_cast<int32_t>(due - this->now_) > 0 ? due - this->now_ : 0;
                                    this->later_(wait, [this, urc, r]() {
                                      this->http_busy_ = false;
+                                     this->http_done_ = this->now_;
+                                     this->http_read_ = false;
+                                     this->http_read_wait_ = HTTP_READ_WAIT_MS;
                                      this->http_body_ = r.body;
+                                     this->http_unread_ = r.error == 0;
                                      if (r.error != 0) {
+                                       // nothing to read: the MCU goes on with its next command
+                                       this->http_read_ = true;
+                                       this->http_read_command_ = this->engine_.get_command_count();
                                        this->engine_.send_line(urc + std::to_string(r.error));
                                        return;
                                      }
@@ -870,9 +1049,20 @@ void Fc41dEmulator::register_handlers_() {
     });
   });
   e.on("QHTTPREAD", [this](AtEngine &e, const AtCommand &) {
+    if (!this->http_unread_) {
+      // Stock module: a result can be read once. A B2500 V121 reads until it
+      // gets an error, and restarts the module after 20 s without one.
+      e.error();
+      return;
+    }
+    this->http_unread_ = false;
     e.send_line("CONNECT");
     e.send_raw(this->http_body_);
     e.ok();
+    this->http_done_ = this->now_;
+    this->http_read_wait_ = HTTP_READ_DONE_MS;
+    this->http_read_ = true;
+    this->http_read_command_ = e.get_command_count();
     this->later_(5, [this]() { this->engine_.send_line("+QHTTPREAD: 0"); });
   });
 
@@ -897,7 +1087,7 @@ void Fc41dEmulator::register_handlers_() {
     this->sockets_[spec.id] = sock;
     e.ok();
     std::string id = std::to_string(spec.id);
-    if (!this->got_ip_) {
+    if (!this->wifi_up_) {
       this->later_(50, [this, id]() { this->engine_.send_line("+QIOPEN: " + id + ",553"); });
       return;
     }
@@ -924,7 +1114,7 @@ void Fc41dEmulator::register_handlers_() {
     long len = cmd.arg_int(1, -1);
     if (len == 0) {
       uint32_t tx = it != this->sockets_.end() ? it->second.tx_total : 0;
-      e.send_line("+QISEND: " + std::to_string(tx) + "," + std::to_string(tx) + ",0");
+      e.send_bare_line("+QISEND: " + std::to_string(tx) + "," + std::to_string(tx) + ",0");
       e.ok();
       return;
     }
@@ -954,18 +1144,30 @@ void Fc41dEmulator::register_handlers_() {
     Socket &s = it->second;
     long n = cmd.arg_int(1, 1500);
     if (n == 0) {
-      e.send_line("+QIRD: " + std::to_string(s.rx_total) + "," + std::to_string(s.rx_total - s.rx.size()) + "," +
+      e.send_bare_line("+QIRD: " + std::to_string(s.rx_total) + "," + std::to_string(s.rx_total - s.rx.size()) + "," +
                   std::to_string(s.rx.size()));
       e.ok();
       return;
     }
     std::string data = s.rx.substr(0, static_cast<size_t>(n));
-    s.rx.erase(0, data.size());
-    // Stock module, UDP SERVICE: '+QIRD: 5,"192.168.1.20",51494'.
-    std::string hdr = "+QIRD: " + std::to_string(data.size());
-    if (s.spec.kind == "UDP SERVICE" && !s.rx_ip.empty())
-      hdr += ",\"" + s.rx_ip + "\"," + std::to_string(s.rx_port);
-    e.send_raw("\r\n" + hdr + "\r\n" + data + "\r\nOK\r\n");
+    size_t taken = data.size();
+    std::string from;
+    if (s.spec.kind == "UDP SERVICE") {
+      // Stock module: '+QIRD: 5,"192.168.1.20",51494', one datagram at a time
+      // (what is longer than asked for is lost), '+QIRD: 0' when there is none.
+      if (s.datagrams.empty()) {
+        e.send_bare_line("+QIRD: 0");
+        e.ok();
+        return;
+      }
+      const auto &d = s.datagrams.front();
+      data = data.substr(0, d.size);
+      taken = d.size;
+      from = ",\"" + d.ip + "\"," + std::to_string(d.port);
+      s.datagrams.erase(s.datagrams.begin());
+    }
+    s.rx.erase(0, taken);
+    e.send_raw("+QIRD: " + std::to_string(data.size()) + from + "\r\n" + data + "\r\nOK\r\n");
   });
   e.on("QICLOSE", [this](AtEngine &e, const AtCommand &cmd) {
     int id = static_cast<int>(cmd.arg_int(0, -1));
@@ -985,7 +1187,7 @@ void Fc41dEmulator::register_handlers_() {
       const SocketSpec &sp = kv.second.spec;
       // Stock module: '+QISTATE: 1,"UDP SERVICE","<own ip>",0,12345,2'.
       std::string host = sp.kind == "UDP SERVICE" ? this->backend_->wifi_status().ip : sp.host;
-      e.send_line("+QISTATE: " + std::to_string(sp.id) + ",\"" + sp.kind + "\",\"" + host + "\"," +
+      e.send_bare_line("+QISTATE: " + std::to_string(sp.id) + ",\"" + sp.kind + "\",\"" + host + "\"," +
                   std::to_string(sp.port) + "," + std::to_string(sp.local_port) + ",2");
     }
     e.ok();

@@ -16,8 +16,7 @@ void HameDevice::set_hame_at(hame_at::HameAtComponent *at) {
   this->sender_ = [at](const std::string &payload) {
     if (!at->mcu_ready())
       return false;
-    at->send_to_mcu(payload);
-    return true;
+    return at->send_to_mcu(payload);
   };
   if (this->topic_filter_.empty())
     this->topic_filter_ = "/device/";  // the MCU's status topic: <prefix>/<type>/device/<id>/ctrl

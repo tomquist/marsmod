@@ -53,7 +53,9 @@ async def main(args) -> int:
 
         await client.start_notify(FF02, on_notify)
         print(f"-> {data.hex()}")
-        await client.write_gatt_char(FF01, data, response=True)
+        # Hame's module only takes writes without response, Quectel's only with.
+        props = client.services.get_characteristic(FF01).properties
+        await client.write_gatt_char(FF01, data, response="write-without-response" not in props)
         await asyncio.sleep(args.wait)
     return 0
 

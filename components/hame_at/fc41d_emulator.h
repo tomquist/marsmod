@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,7 @@ struct WifiStatus {
   std::string bssid;  // "aa:bb:cc:dd:ee:ff"
   int rssi{0};
   int channel{0};
+  bool open{false};  // no password
   std::string ip;
   std::string gateway;
   std::string netmask;
@@ -82,8 +85,12 @@ class Fc41dBackend {
   virtual ~Fc41dBackend() = default;
 
   virtual WifiStatus wifi_status() = 0;
-  /// The MCU stored station credentials (app provisioning). Default: ignore.
-  virtual void wifi_credentials(const std::string & /*ssid*/, const std::string & /*password*/) {}
+  /// The networks in range while there is no connection. A Jupiter does not
+  /// start Bluetooth, and with it Wi-Fi setup, before it has seen one.
+  virtual std::vector<WifiStatus> wifi_networks() { return {}; }
+  /// The MCU stored station credentials (Wi-Fi setup in the app). True if the
+  /// station now leaves its network, if any, for this one. Default: ignore.
+  virtual bool wifi_credentials(const std::string & /*ssid*/, const std::string & /*password*/) { return false; }
 
   /// The MCU finished its BLE setup and asked to advertise.
   virtual void ble_advertise(const std::string & /*name*/, uint16_t /*service*/,
@@ -118,6 +125,8 @@ class Fc41dBackend {
   /// The emulator keeps only its size and checksum (RAM is short on the
   /// module); the backend holds the one copy.
   virtual void ssl_cert(const std::string & /*kind*/, const std::vector<uint8_t> & /*data*/) {}
+  /// The MCU deleted it (AT+QSSLCERT=<kind>,0), usually to upload it again.
+  virtual void ssl_cert_deleted(const std::string & /*kind*/) {}
   /// For AT+QSSLCERT=<kind>,1 (read back, which no firmware seen uses).
   /// Default: not available, the module answers ERROR.
   virtual bool ssl_cert_read(const std::string & /*kind*/, std::string & /*out*/) { return false; }
@@ -129,14 +138,18 @@ class Fc41dBackend {
 class Fc41dEmulator {
  public:
   // Timing seen in the firmware emulator.
-  static constexpr uint32_t BOOT_MS = 1000;            // "ready" after power-up / AT+QRST (stock: ~1.1 s)
+  static constexpr uint32_t BOOT_MS = 600;             // "ready" after power-up / AT+QRST (stock: 0.6-1.1 s)
   static constexpr uint32_t WIFI_IDLE_MS = 2500;       // announce Wi-Fi only once the MCU is quiet...
   static constexpr uint32_t WIFI_MAX_MS = 20000;       // ...but no later than this after boot
   static constexpr uint32_t DHCP_MS = 100;             // GOT_IP after WLAN_CONNECTED (stock: 100 ms)
-  static constexpr uint32_t WIFI_JOIN_MS = 3000;       // after AT+QSTAAPINFO[DEF] (stock: 3.2 s)
+  static constexpr uint32_t WIFI_JOIN_MS = 3000;       // after AT+QSTAAPINFO[DEF] with a new network (stock: 3.2 s)
   static constexpr uint32_t REJOIN_URC_MS = 300;       // join URCs when already up
   static constexpr uint32_t REANNOUNCE_MS = 8000;      // re-announce if the MCU ignored GOT_IP
   static constexpr uint8_t REANNOUNCE_MAX = 3;
+  static constexpr uint32_t MQTT_HINT_MS = 45000;      // "session lost" if the MCU opened none since our start
+  static constexpr uint8_t MQTT_HINT_MAX = 3;
+  static constexpr uint32_t MQTT_RESUME_MS = 10000;    // ...and the saved session goes on if that did not help
+  static constexpr uint32_t BLE_RESUME_MS = 45000;     // advertise again if the MCU did not set BLE up since our start
   static constexpr uint32_t TRAN_GAP_MS = 20;          // send a partial chunk after this pause
   static constexpr uint32_t HTTP_RESULT_MIN_MS = 300;  // +QHTTPGET/POST at least this long after OK
 
@@ -154,8 +167,8 @@ class Fc41dEmulator {
   void feed(const uint8_t *data, size_t len, uint32_t now_ms);
   void loop(uint32_t now_ms);
 
-  /// Module power-up: "ready" after BOOT_MS, then Wi-Fi once the MCU is idle.
-  void power_on(uint32_t now_ms);
+  /// Module power-up: deaf until "ready" after boot_ms, then Wi-Fi once the MCU is idle.
+  void power_on(uint32_t now_ms, uint32_t boot_ms = BOOT_MS);
 
   // --- Events towards the MCU ---
   /// A central wrote `data` to a characteristic (phone or local poller).
@@ -167,6 +180,21 @@ class Fc41dEmulator {
   void ble_mtu(uint16_t mtu);
   /// A message from the broker; delivered if the MCU subscribed to a matching
   /// filter. Returns whether it was delivered.
+  /// The Bluetooth setup from before the module's restart. An MCU that did not
+  /// restart too (Venus, Jupiter) does not send it again.
+  void restore_ble(const std::string &name, uint16_t service, bool advertising) {
+    this->ble_name_ = name;
+    this->ble_service_ = service;
+    this->ble_restored_ = advertising;
+  }
+  /// The MCU's MQTT session from before the module's restart, for an MCU that
+  /// does not notice the restart.
+  void restore_mqtt(const MqttSession &session, const std::vector<std::string> &topics) {
+    this->mqtt_saved_ = std::make_unique<SavedMqtt>(SavedMqtt{session, topics});
+  }
+  /// A certificate/key from before the module's restart: the MCU is told that it is there.
+  void restore_cert(const std::string &kind, const std::string &pem);
+
   bool mqtt_receive(const std::string &topic, const std::string &payload);
   /// Data arrived on socket `id` (`ip`/`port`: sender, for UDP services).
   void socket_received(int id, const std::string &data, const std::string &ip = "", int port = 0);
@@ -174,6 +202,7 @@ class Fc41dEmulator {
 
   // --- State, for diagnostics ---
   const std::string &ble_name() const { return this->ble_name_; }
+  uint16_t ble_service() const { return this->ble_service_; }
   bool ble_advertising() const { return this->ble_advertising_; }
   bool ble_session() const { return this->ble_session_; }
   bool mqtt_connected() const { return this->mqtt_conn_; }
@@ -200,17 +229,26 @@ class Fc41dEmulator {
   struct Socket {
     SocketSpec spec;
     std::string rx;
-    std::string rx_ip;  // sender of the buffered data (UDP SERVICE)
-    int rx_port{0};
+    struct Datagram {
+      size_t size;
+      std::string ip;
+      int port;
+    };
+    std::vector<Datagram> datagrams;  // UDP SERVICE: what rx consists of
     bool closed{false};  // "+QIURC: closed" already sent
     uint32_t rx_total{0};
     uint32_t tx_total{0};
   };
 
   void register_handlers_();
+  bool mcu_listens_(uint32_t waited_ms) const;
+  void mqtt_release_();
+  void mqtt_send_urc_(const std::string &topic, const std::string &payload);
   void later_(uint32_t ms, std::function<void()> fn);
   void reset_state_();
   void wifi_tick_();
+  void ble_resume_();
+  void mqtt_resume_();
   void announce_wifi_();
   void wifi_lost_();
   void net_used_() { this->net_used_ms_ = this->now_; }
@@ -234,6 +272,9 @@ class Fc41dEmulator {
   bool booted_{false};
   uint32_t boot_ms_{0};
   uint32_t last_rx_ms_{0};
+  bool mqtt_opened_{false};  // AT+QMTOPEN seen since the module started
+  uint8_t mqtt_hints_{0};
+  uint32_t hint_ms_{0};
   bool wifi_up_{false};
   bool got_ip_{false};
   bool wifi_asked_{false};
@@ -243,6 +284,8 @@ class Fc41dEmulator {
   uint8_t reannounced_{0};
 
   // BLE
+  bool ble_restored_{false};  // restore_ble(), and nothing from the MCU yet
+  bool ble_named_{false};     // ble_name_ is from the MCU, since our start
   std::string ble_name_;
   uint16_t ble_service_{0};
   std::vector<uint16_t> ble_chars_;
@@ -253,6 +296,7 @@ class Fc41dEmulator {
   uint32_t tran_last_ms_{0};
   bool ble_init_{false};
   bool ble_advertising_{false};
+  bool ble_stopped_{false};  // by the MCU
   bool ble_session_{false};
 
   // MQTT
@@ -260,13 +304,31 @@ class Fc41dEmulator {
   bool mqtt_open_{false};
   bool mqtt_conn_{false};
   std::vector<std::string> mqtt_topics_;
+  struct SavedMqtt {
+    MqttSession session;
+    std::vector<std::string> topics;
+  };
+  std::unique_ptr<SavedMqtt> mqtt_saved_;  // restore_mqtt(), until the MCU opens one
 
   // HTTP
   std::string http_url_;
   std::string http_content_type_{"application/x-www-form-urlencoded"};
   std::vector<std::pair<std::string, std::string>> http_headers_;
   std::string http_body_;
+  bool http_unread_{false};
   bool http_busy_{false};
+  uint32_t http_since_{0};      // when the request started
+  uint32_t http_done_{0};       // when its result, or the answer to QHTTPREAD, was sent...
+  bool http_read_{false};       // the MCU has read it, as...
+  uint32_t http_read_command_{0};  // ...this command
+  uint32_t http_read_wait_{0};  // ...and how long the MCU is busy with it
+  struct HeldMessage {
+    std::string topic;
+    std::string payload;
+    uint32_t since;
+  };
+  std::deque<HeldMessage> mqtt_held_;
+  uint32_t mqtt_sent_ms_{0};
 
   // TLS certificates the "module" has (RAM only): size and checksum; the
   // content is the backend's.

@@ -48,12 +48,13 @@ logger:
   # to get the logs on the debug UART (FC41D-TE-B: DEBUG_USB) as well.
   baud_rate: 0
 
-# Anyone who reaches the API, OTA or the fallback access point can change the
-# battery's settings or replace the firmware: keep the passwords in
-# secrets.yaml. API encryption protects the API on your network too, at a
-# cost of 44 KB of flash (the noise protocol); uncomment it if you can spare
-# that.
+# Anyone who reaches the API or OTA can change the battery's settings or replace
+# the firmware: keep the passwords in secrets.yaml. API encryption protects the
+# API on your network too, at a cost of 44 KB of flash (the noise protocol).
 api:
+  # ESPHome restarts every 15 minutes while no Home Assistant is connected. The
+  # battery needs the module for the app, the cloud and its meter regardless.
+  reboot_timeout: 0s
   # encryption:
   #   key: !secret api_key
 
@@ -64,13 +65,10 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  ap:
-    ssid: ${name}
-    password: !secret ap_password
-
-# Wi-Fi setup page on the fallback access point; 36 KB of flash with the web
-# server it needs. Without it the access point still takes ESPHome OTA.
-captive_portal:
+  # Another network can be set up over Bluetooth, e.g. in the Marstek app. It
+  # lasts until an update with a changed config or another ESPHome version.
+  # A restart also ends the Bluetooth connection, so only as a last resort.
+  reboot_timeout: 6h
 
 time:
   - platform: sntp
@@ -92,15 +90,20 @@ bk72xx_ble_server:
   # Advertise with the stock module's BLE address, as the battery's app knows it.
   mac_address: ${ble_mac}
   # As the stock module creates them (AT+QBLEGATTSCHAR): write + notify each.
+  # Hame's module only takes writes without response. With both, every app and
+  # tool gets through.
   characteristics:
     - uuid: 0xFF01
       write: true
+      write_no_response: true
       notify: true
     - uuid: 0xFF02
       write: true
+      write_no_response: true
       notify: true
     - uuid: 0xFF06
       write: true
+      write_no_response: true
       notify: true
 
 hame_at:
@@ -148,6 +151,9 @@ switch:
   - platform: hame_at
     cloud:
       name: Cloud access
+    # Off: Bluetooth only for two minutes after the device starts.
+    bluetooth:
+      name: Bluetooth
 
 text_sensor:
   - platform: hame_at

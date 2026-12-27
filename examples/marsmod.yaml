@@ -1,0 +1,152 @@
+# marsmod for the Wi-Fi module (Quectel FC41D) of any Marstek/Hame device: one
+# image, no settings.
+#
+# The module finds out what it is built into from the device itself and shows
+# the entities that device has (components/hame_auto). On the first start it
+# learns which values the device reports, saves that and restarts once.
+#
+#   - No ble_mac. The module keeps a stable identity derived from its own chip
+#     (Wi-Fi MAC + 1, the address the Bluetooth stack advertises). The device
+#     shows up in the Marstek app as a *new* one: add it once. To keep its
+#     original identity, build marsmod-module.yaml with the stock module's BLE
+#     MAC instead.
+#   - No baked Wi-Fi. Set it up over Bluetooth, as with the stock module: in
+#     the Marstek app, or with tools/fc41d-ble-flasher.html. The device's MCU
+#     hands it to the module, so this needs a running device.
+#   - No passwords, so no secrets.yaml is needed to build. The native API and
+#     ESPHome OTA are open on your LAN, and whoever is in Bluetooth range can
+#     move the module to another network. marsmod-module.yaml has a password
+#     for OTA.
+#
+# Build:  esphome compile examples/marsmod.yaml
+# The image to flash over the air is .esphome/build/marsmod/.pioenvs/marsmod/
+#   image_bk7231n_app.ota.rbl
+
+substitutions:
+  name: marsmod
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: true  # several devices in one home
+
+bk72xx:
+  board: generic-bk7231n-qfn32
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [bk72xx_ble_server, hame_at, hame_auto]
+
+logger:
+  level: DEBUG
+  # UART1 (P10/P11, the module's main UART) belongs to the device's MCU. Logs
+  # go over the API only: an open serial port costs 4 KB of heap.
+  hardware_uart: UART2
+  baud_rate: 0
+
+api:
+  # ESPHome restarts every 15 minutes while no Home Assistant is connected. The
+  # device needs the module for the app, the cloud and its meter regardless.
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    id: esphome_ota
+
+# The network comes over Bluetooth (hame_at). For a module on the bench, without
+# a device, add `ap:` here and `captive_portal:` (36 KB of flash): an open access
+# point with a setup page, whenever there is no Wi-Fi.
+wifi:
+  # A restart also ends the Bluetooth connection, so only as a last resort.
+  reboot_timeout: 6h
+
+time:
+  - platform: sntp
+    id: sntp_time
+
+uart:
+  id: mcu_uart
+  tx_pin: P11
+  rx_pin: P10
+  baud_rate: 115200
+
+bk72xx_ble:
+
+bk72xx_ble_server:
+  id: ble_server
+  name: Marstek          # replaced by the name the device sets (AT+QBLENAME)
+  service_uuid: 0xFF00
+  # Hame's module only takes writes without response. With both, every app and
+  # tool gets through.
+  characteristics:
+    - uuid: 0xFF01
+      write: true
+      write_no_response: true
+      notify: true
+    - uuid: 0xFF02
+      write: true
+      write_no_response: true
+      notify: true
+    - uuid: 0xFF06
+      write: true
+      write_no_response: true
+      notify: true
+
+hame_at:
+  id: module
+  uart_id: mcu_uart
+  ble_server_id: ble_server
+  time_id: sntp_time
+  cloud: true
+  cloud_access:
+    mqtt: forward
+    time: auto
+    device_config: auto
+    reports: forward
+  allow_mcu_ota: false
+  fast_tls: true
+  on_mcu_publish:
+    - lambda: |-
+        if (topic.find("/device/") != std::string::npos)
+          id(device_status).publish_state(payload);
+
+# The device as Home Assistant entities.
+hame_auto:
+  id: device
+  # Optional readings, each group with one more request per minute:
+  #   cells (B2500: cell voltages), electrical (B2500: voltages, currents),
+  #   calibration (B2500), bms and packs (Venus, Jupiter)
+  # extras: [electrical]
+  # Only if the detection does not work, e.g. HMG-50:
+  # type: HMG-50
+  model:
+    name: Model
+
+switch:
+  - platform: hame_at
+    cloud:
+      name: Cloud access
+    # Off: Bluetooth only for two minutes after the device starts.
+    bluetooth:
+      name: Bluetooth
+
+text_sensor:
+  - platform: hame_at
+    cloud_status:
+      name: Cloud status
+  - platform: template
+    id: device_status
+    name: Device status (raw)
+    entity_category: diagnostic
+    disabled_by_default: true
+
+sensor:
+  - platform: debug
+    free:
+      name: Heap free
+    min_free:
+      name: Heap min free
+
+debug:
+  update_interval: 30s

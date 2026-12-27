@@ -6,12 +6,15 @@ BLE server (bk72xx_ble_server) and an optional real connection to the Hame
 cloud using the broker, credentials and certificates the MCU itself provides.
 """
 
-from esphome import automation
+import copy
 from pathlib import Path
 
+from esphome import automation
+
 import esphome.codegen as cg
-from esphome.components import time as time_, uart
+from esphome.components import time as time_, uart, wifi
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome.const import CONF_DATA, CONF_ID, CONF_PAYLOAD, CONF_TIME_ID, CONF_TOPIC, CONF_TRIGGER_ID
 
 CODEOWNERS = ["@tomquist"]
@@ -30,6 +33,7 @@ CONF_TIME = "time"
 CONF_DEVICE_CONFIG = "device_config"
 CONF_REPORTS = "reports"
 CONF_BLE_SERVER_ID = "ble_server_id"
+CONF_BLE_WINDOW = "ble_window"
 CONF_ON_MCU_PUBLISH = "on_mcu_publish"
 CONF_ON_BLE_NOTIFY = "on_ble_notify"
 
@@ -37,6 +41,32 @@ hame_at_ns = cg.esphome_ns.namespace("hame_at")
 HameAtComponent = hame_at_ns.class_("HameAtComponent", cg.Component, uart.UARTDevice)
 SendToMcuAction = hame_at_ns.class_("SendToMcuAction", automation.Action)
 BleWriteAction = hame_at_ns.class_("BleWriteAction", automation.Action)
+
+
+def _wifi_over_bluetooth(validate):
+    """ESPHome wants a network, an access point or a component it knows to set
+    up Wi-Fi. With a Bluetooth server, hame_at does that too, so let `wifi:`
+    alone pass, as it does with improv_ble."""
+    if getattr(validate, "hame_at", False):
+        return validate
+
+    def final_validate(config):
+        full = fv.full_config.get()
+        if CONF_BLE_SERVER_ID not in (full.get("hame_at") or {}):
+            return validate(config)
+        full = copy.copy(full)
+        full.setdefault("improv_ble", {})
+        token = fv.full_config.set(full)
+        try:
+            return validate(config)
+        finally:
+            fv.full_config.reset(token)
+
+    final_validate.hame_at = True
+    return final_validate
+
+
+wifi.FINAL_VALIDATE_SCHEMA = _wifi_over_bluetooth(wifi.FINAL_VALIDATE_SCHEMA)
 
 uint8_vector = cg.std_vector.template(cg.uint8)
 
@@ -104,6 +134,11 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_FAST_TLS, default=True): cv.boolean,
             cv.Optional(CONF_TIME_ID): cv.use_id(time_.RealTimeClock),
             cv.Optional(CONF_BLE_SERVER_ID): cv.use_id(BK72xxBLEServer),
+            # How long after a start, if the `bluetooth` switch is off. A minute
+            # is just enough to open the app.
+            cv.Optional(CONF_BLE_WINDOW, default="2min"): cv.All(
+                cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(seconds=30), max=cv.TimePeriod(hours=24))
+            ),
             cv.Optional(CONF_ON_MCU_PUBLISH): automation.validate_automation(
                 {
                     cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(
@@ -148,11 +183,24 @@ async def to_code(config):
     # wrapper in tls_session.cpp lets our sessions start at 512 B.
     cg.add_build_flag("-DHAME_AT_WRAP_CONFIRM_CONTENT_LEN")
     cg.add_build_flag("-Wl,--wrap=mbedtls_ssl_confirm_content_len")
+    # The SDK drops the DHCP client's memory with every Wi-Fi reconnect; see
+    # netif_dhcp.c.
+    cg.add_build_flag("-DHAME_AT_WRAP_NETIF_REMOVE")
+    cg.add_build_flag("-Wl,--wrap=netif_remove")
+    # lwIP 2.2 probes the address it got by DHCP for about 7 s before it uses it
+    # (RFC 5227). Some B2500 firmwares (V226.5, HMJ-1 V110) wait 6.5 s for Wi-Fi,
+    # then switch the module off and on; the stock module needs 1 s.
+    cg.add_build_flag("-DLWIP_DHCP_DOES_ACD_CHECK=0")
+    # Less flash: no exception unwinder (no_unwind.c), and SHA-256 as a loop
+    # instead of unrolled.
+    cg.add_build_flag("-DHAME_AT_NO_UNWIND")
+    cg.add_build_flag("-DMBEDTLS_SHA256_SMALLER=")
     if config[CONF_FAST_TLS]:
         # mbedTLS's bignum code in ARM mode (UMLAL) instead of the SDK's
         # Thumb-1: the RSA signature of a TLS handshake with a client key gets
         # faster.
         cg.add_platformio_option("extra_scripts", [f"pre:{Path(__file__).parent / 'pio_bignum_arm.py'}"])
+    cg.add_platformio_option("extra_scripts", [f"post:{Path(__file__).parent / 'pio_update_size.py'}"])
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)
@@ -161,6 +209,7 @@ async def to_code(config):
     if CONF_BLE_MAC in config:
         cg.add(var.set_ble_mac(config[CONF_BLE_MAC]))
     cg.add(var.set_cloud_enabled(config[CONF_CLOUD]))
+    cg.add(var.set_ble_window(config[CONF_BLE_WINDOW]))
     access = config[CONF_CLOUD_ACCESS]
     cg.add(var.set_mqtt_mode(CLOUD_MODES[access[CONF_MQTT]]))
     cg.add(var.set_http_mode(HameEndpoint.TIME, access[CONF_TIME]))
