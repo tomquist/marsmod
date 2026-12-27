@@ -585,7 +585,9 @@ void Fc41dEmulator::register_handlers_() {
   });
   e.on("QBLENAME", [this](AtEngine &e, const AtCommand &cmd) {
     if (cmd.kind == AtCommand::Kind::QUERY) {
-      e.send_bare_line("+QBLENAME:" + this->ble_name_);
+      // Not the name from before the restart: a CT003 takes it for its own and
+      // loses its device type.
+      e.send_bare_line("+QBLENAME:" + (this->ble_named_ ? this->ble_name_ : "Quec_BT"));
       e.ok();
       return;
     }
@@ -593,6 +595,7 @@ void Fc41dEmulator::register_handlers_() {
     if (name.size() >= 2 && name.front() == '"' && name.back() == '"')
       name = name.substr(1, name.size() - 2);
     this->ble_name_ = name;
+    this->ble_named_ = true;
     e.ok();
   });
   e.on("QBLEGATTSSRV", [this](AtEngine &e, const AtCommand &cmd) {
@@ -614,7 +617,7 @@ void Fc41dEmulator::register_handlers_() {
   });
   e.on("QBLEADVSTOP", [this](AtEngine &e, const AtCommand &) {
     e.ok();
-    this->ble_advertising_ = false;
+    this->ble_advertising_ = this->ble_restored_ = false;
     this->backend_->ble_stop_advertising();
   });
   // The stock module enters transparent mode at once, connected or not: it

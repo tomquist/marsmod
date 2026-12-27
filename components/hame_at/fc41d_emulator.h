@@ -276,6 +276,7 @@ class Fc41dEmulator {
 
   // BLE
   bool ble_restored_{false};  // restore_ble(), and nothing from the MCU yet
+  bool ble_named_{false};     // ble_name_ is from the MCU, since our start
   std::string ble_name_;
   uint16_t ble_service_{0};
   std::vector<uint16_t> ble_chars_;

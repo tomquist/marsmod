@@ -273,6 +273,10 @@ static void test_ble_goes_on_after_a_module_restart() {
     x->emu.power_on(x->now);
     x->tick(Fc41dEmulator::BOOT_MS);
   }
+  // The stock module's name until the MCU sets one, also when one was saved.
+  EXPECT_STR(g.cmd("AT+QBLENAME?"), "+QBLENAME:Quec_BT\r\nOK\r\n");
+  g.cmd("AT+QBLENAME=MST_X_0002");
+  EXPECT_STR(g.cmd("AT+QBLENAME?"), "+QBLENAME:MST_X_0002\r\nOK\r\n");
   g.cmd("AT+QBLEINIT=2");
   for (Harness *x : {&g, &s}) {
     x->out.clear();
