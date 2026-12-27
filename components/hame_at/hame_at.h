@@ -67,7 +67,9 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void setup() override;
   void loop() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
+  void on_shutdown() override;
+  /// Before everything that needs the network stack or Bluetooth: see setup().
+  float get_setup_priority() const override { return setup_priority::WIFI - 1.0f; }
 
   bool is_cloud_enabled() const { return this->cloud_enabled_; }
   Fc41dEmulator &emulator() { return this->emulator_; }
@@ -103,10 +105,13 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void add_on_ble_notify_callback(std::function<void(uint16_t, const std::vector<uint8_t> &)> &&cb) {
     this->notify_callbacks_.add(std::move(cb));
   }
+  /// A phone (or another client) is connected over Bluetooth.
+  bool ble_session() const { return this->emulator_.ble_session(); }
 
   // --- Fc41dBackend ---
   WifiStatus wifi_status() override;
-  void wifi_credentials(const std::string &ssid, const std::string &password) override;
+  std::vector<WifiStatus> wifi_networks() override;
+  bool wifi_credentials(const std::string &ssid, const std::string &password) override;
   void ble_advertise(const std::string &name, uint16_t service, const std::vector<uint16_t> &chars) override;
   void ble_stop_advertising() override;
   void ble_notify(uint16_t uuid, const std::vector<uint8_t> &data) override;
@@ -142,6 +147,8 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void answer_locally_(const HttpRequest &request, std::function<void(HttpResult)> done);
   void forward_http_(const HttpRequest &request, std::function<void(HttpResult)> done);
   void service_sockets_();
+  void scan_wifi_();
+  std::string sta_ssid_();
   void publish_cloud_status_();
 #ifdef USE_BK72XX
  public:
@@ -176,6 +183,18 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   };
   void save_cert_record_(size_t index, const CertRecord &record);
   CertRecord cert_records_[CERTS]{};
+  struct BleSetup {
+    char name[32];
+    uint16_t service;
+    uint16_t advertising;  // not if the MCU stopped it
+  };
+  void save_ble_(bool advertising);
+  bool ble_stopped_{false};
+  uint32_t join_ms_{0};
+  uint32_t credentials_hash_{0};  // the last accepted ones
+  std::string last_sta_;          // the configured network...
+  std::string last_network_;      // ...and the one it was on before
+  ESPPreferenceObject ble_pref_;
   ESPPreferenceObject cert_records_pref_;
   ESPPreferenceObject cert_prefs_[CERTS];
   std::map<uint32_t, std::function<void(HttpResult)>> http_pending_;
@@ -190,6 +209,7 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
 #ifdef USE_BK72XX_BLE_SERVER
   bk72xx_ble_server::BK72xxBLEServer *ble_{nullptr};
 #endif
+  uint32_t scan_ms_{0};
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *cloud_status_{nullptr};
 #endif

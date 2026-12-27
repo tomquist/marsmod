@@ -38,12 +38,20 @@ struct FakeBackend : Fc41dBackend {
   std::vector<int> socket_closes;
 
   WifiStatus wifi_status() override { return wifi; }
-  void wifi_credentials(const std::string &ssid, const std::string &pw) override { creds = ssid + "/" + pw; }
+  bool wifi_credentials(const std::string &ssid, const std::string &pw) override {
+    creds = ssid + "/" + pw;
+    return joins && ssid != joining && (joining = ssid, true);
+  }
+  std::vector<WifiStatus> wifi_networks() override { return networks; }
+  std::vector<WifiStatus> networks;
+  bool joins{false};  // takes networks from the app
+  std::string joining;
   void ble_advertise(const std::string &name, uint16_t svc, const std::vector<uint16_t> &chars) override {
     adv_name = name;
     adv_service = svc;
     adv_chars = chars;
   }
+  void ble_stop_advertising() override { adv_name.clear(); }
   void ble_notify(uint16_t uuid, const std::vector<uint8_t> &data) override { notifications.push_back({uuid, data}); }
   void mqtt_connected(const MqttSession &s) override {
     session = s;
@@ -241,6 +249,41 @@ static void test_session_lost_with_a_module_restart() {
   EXPECT_EQ(hints(g.out), 3);
 }
 
+static void test_ble_goes_on_after_a_module_restart() {
+  // The MCU did not restart, so it does not set Bluetooth up again, and it
+  // still believes in the phone that was connected.
+  Harness h(false);
+  h.emu.restore_ble("MST_X_0001", 0xFF00, true);
+  h.emu.power_on(h.now);
+  h.tick(Fc41dEmulator::BLE_RESUME_MS - 1000);
+  EXPECT_STR(h.backend.adv_name, "");
+  h.cmd("AT+QISTATE?");
+  h.out.clear();
+  h.tick(2000);
+  EXPECT_STR(h.backend.adv_name, "MST_X_0001");
+  EXPECT_EQ(h.backend.adv_service, 0xFF00);
+  EXPECT(h.out.find("+QBLESTAT:DISCONNECTED") != std::string::npos);
+  EXPECT(h.cmd("AT+QBLESTAT").find("+QBLESTAT:ADVERTISING") != std::string::npos);
+
+  // It did restart, or it had stopped advertising: left to the MCU.
+  Harness g(false), s(false);
+  g.emu.restore_ble("MST_X_0001", 0xFF00, true);
+  s.emu.restore_ble("MST_X_0001", 0xFF00, false);
+  for (Harness *x : {&g, &s}) {
+    x->emu.power_on(x->now);
+    x->tick(Fc41dEmulator::BOOT_MS);
+  }
+  g.cmd("AT+QBLEINIT=2");
+  for (Harness *x : {&g, &s}) {
+    x->out.clear();
+    x->tick(2 * Fc41dEmulator::BLE_RESUME_MS);
+    EXPECT_STR(x->backend.adv_name, "");
+    EXPECT(x->out.find("QBLESTAT") == std::string::npos);
+  }
+  s.cmd("AT+QBLEADVSTART");  // without the name again
+  EXPECT_STR(s.backend.adv_name, "MST_X_0001");
+}
+
 static void test_wifi_asked_and_reannounce() {
   // Asking for the station state announces it without waiting for quiet.
   Harness h(false);
@@ -283,6 +326,49 @@ static void test_wifi_asked_and_reannounce() {
   EXPECT(g.out.find("+QSTASTAT:WLAN_CONNECTED") != std::string::npos);
   EXPECT(g.out.find("+QSTASTAT:GOT_IP") != std::string::npos);
   g.cmd("AT+QSTAAPINFODEF=myssid,secret");  // repeated: still up
+  EXPECT(g.cmd("AT+QGETWIFISTATE").find("+QGETWIFISTATE:ssid=") != std::string::npos);
+
+  g.cmd("AT+QSTAAPINFODEF=myssid,a,b\"c");  // not quoted, so all of the rest
+  EXPECT_STR(g.backend.creds, "myssid/a,b\"c");
+  g.cmd("AT+QSTAAPINFODEF=\"myssid\",\"secret\"");
+  EXPECT_STR(g.backend.creds, "myssid/secret");
+
+  // A Jupiter waits for a network in the list before it starts Bluetooth.
+  Harness n;
+  EXPECT(n.cmd("AT+QWSCAN").find("+QWSCAN:\"" + n.backend.wifi.ssid + "\",WPA2_AES_PSK,") == 0);
+  n.backend.wifi.connected = false;
+  WifiStatus near;
+  near.ssid = "near";
+  near.bssid = "02:00:00:00:00:0A";
+  near.rssi = -40;
+  near.channel = 11;
+  n.backend.networks = {near, near};
+  n.backend.networks[1].ssid = "guest";
+  n.backend.networks[1].open = true;
+  n.cmd("AT");  // and the URCs for the lost network
+  EXPECT_STR(n.cmd("AT+QWSCAN"), "+QWSCAN:\"near\",WPA2_AES_PSK,60,02:00:00:00:00:0a,11\r\n"
+                                 "+QWSCAN:\"guest\",OPEN,60,02:00:00:00:00:0a,11\r\nOK\r\n");
+
+  // Another network: down at once, even while the status is still that of the
+  // old one, and up when the new one is joined, however often a B2500 repeats
+  // the command meanwhile.
+  g.backend.joins = true;
+  const std::string left = g.cmd("AT+QSTAAPINFODEF=other,secret");
+  EXPECT(left.find("OK\r\n") == 0);
+  EXPECT(left.find("+QMTSTAT: 0,1") != std::string::npos);  // the MQTT session went with it
+  EXPECT_STR(g.cmd("AT+QGETWIFISTATE"), "ERROR\r\n");
+  g.backend.wifi.connected = false;
+  for (int i = 0; i < 20; i++) {
+    g.cmd("AT+QSTAAPINFODEF=other,secret");
+    EXPECT_STR(g.cmd("AT+QGETWIFISTATE"), "ERROR\r\n");
+    g.tick(500);
+  }
+  EXPECT(!g.emu.wifi_announced());
+  g.backend.wifi.connected = true;
+  g.out.clear();
+  g.cmd("AT+QSTAAPINFODEF=other,secret");
+  g.tick(Fc41dEmulator::DHCP_MS + 10);
+  EXPECT(g.out.find("+QSTASTAT:GOT_IP") != std::string::npos);
   EXPECT(g.cmd("AT+QGETWIFISTATE").find("+QGETWIFISTATE:ssid=") != std::string::npos);
 }
 
@@ -751,6 +837,7 @@ int main() {
   test_deaf_until_ready();
   test_mqtt_before_got_ip();
   test_session_lost_with_a_module_restart();
+  test_ble_goes_on_after_a_module_restart();
   test_wifi_asked_and_reannounce();
   test_system();
   test_ble();

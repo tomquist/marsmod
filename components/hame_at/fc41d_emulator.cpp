@@ -180,6 +180,7 @@ void Fc41dEmulator::flush_tran_(bool all) {
 void Fc41dEmulator::wifi_tick_() {
   if (!this->booted_)
     return;
+  this->ble_resume_();
   const bool quiet = this->engine_.get_mode() == AtEngine::Mode::LINE;
   const uint32_t idle = this->now_ - this->last_rx_ms_;
   if (!this->backend_->wifi_status().connected) {
@@ -215,6 +216,18 @@ void Fc41dEmulator::wifi_tick_() {
       this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
     });
   }
+}
+
+void Fc41dEmulator::ble_resume_() {
+  if (!this->ble_restored_ || this->now_ - this->boot_ms_ < BLE_RESUME_MS ||
+      this->engine_.get_mode() != AtEngine::Mode::LINE || this->now_ - this->last_rx_ms_ < MQTT_QUIET_MS)
+    return;
+  this->ble_restored_ = false;
+  this->ble_init_ = this->ble_advertising_ = true;
+  this->backend_->ble_advertise(this->ble_name_, this->ble_service_, this->ble_chars_);
+  // A phone that was connected at the restart is gone.
+  if (!this->ble_session_)
+    this->engine_.send_bare_line("+QBLESTAT:DISCONNECTED");
 }
 
 void Fc41dEmulator::announce_wifi_() {
@@ -473,32 +486,33 @@ void Fc41dEmulator::register_handlers_() {
       e.ok();
       return;
     }
-    this->backend_->wifi_credentials(cmd.arg(0), cmd.arg(1));
+    // Unquoted, so a password can hold commas.
+    std::string password = raw_arg_tail(cmd.raw_args, 1);
+    if (password.size() >= 2 && password.front() == '"' && password.back() == '"')
+      password = password.substr(1, password.size() - 2);
+    const bool joining = this->backend_->wifi_credentials(cmd.arg(0), password);
     e.ok();
-    if (this->wifi_up_) {
-      // ESPHome owns the radio and keeps its station, so stay up. A "rejoin"
-      // with the station down made Wi-Fi setup from the app fail: the B2500
-      // asks QGETWIFISTATE 0.1 s after OK (ERROR while down) and repeats the
-      // command every 1.5 s, which restarted the rejoin each time. Only the
-      // join URCs are repeated, for firmwares that wait for them.
-      this->later_(REJOIN_URC_MS, [this]() {
-        if (!this->wifi_up_)
-          return;
-        this->engine_.send_bare_line("+QSTASTAT:WLAN_CONNECTED");
-        this->later_(DHCP_MS, [this]() {
-          if (this->got_ip_)
-            this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
-        });
-      });
+    if (joining) {
+      if (this->wifi_up_)
+        this->wifi_lost_();
+      this->join_pending_ = true;  // the status may still be that of the old network
+      this->later_(WIFI_JOIN_MS, [this]() { this->join_pending_ = false; });
       return;
     }
-    // Not up yet: announce once ESPHome's station is.
-    this->wifi_up_ = this->got_ip_ = false;
-    this->join_pending_ = true;
-    this->later_(WIFI_JOIN_MS, [this]() {
-      this->join_pending_ = false;
-      if (this->backend_->wifi_status().connected)
-        this->announce_wifi_();
+    // The network it is on, one it ignores, or a repetition while joining: a
+    // B2500 repeats the command every 0.5 to 1.5 s until QGETWIFISTATE, asked
+    // right after OK, does not say ERROR. So stay up, and repeat only the join
+    // URCs, for firmwares that wait for them.
+    if (!this->wifi_up_)
+      return;
+    this->later_(REJOIN_URC_MS, [this]() {
+      if (!this->wifi_up_)
+        return;
+      this->engine_.send_bare_line("+QSTASTAT:WLAN_CONNECTED");
+      this->later_(DHCP_MS, [this]() {
+        if (this->got_ip_)
+          this->engine_.send_bare_line("+QSTASTAT:GOT_IP");
+      });
     });
   };
   e.on("QSTAAPINFODEF", creds);
@@ -543,11 +557,13 @@ void Fc41dEmulator::register_handlers_() {
     e.ok();
   });
   e.on("QWSCAN", [this](AtEngine &e, const AtCommand &) {
-    WifiStatus st = this->backend_->wifi_status();
-    if (st.connected)
-      // stock module: +QWSCAN:"ssid",WPA2_AES_PSK,52,02:00:00:00:00:01,6 with 100 + rssi
-      e.send_bare_line("+QWSCAN:\"" + st.ssid + "\",WPA2_AES_PSK," + std::to_string(100 + st.rssi) + "," +
-                       lower_mac(st.bssid) + "," + std::to_string(st.channel));
+    std::vector<WifiStatus> found{this->backend_->wifi_status()};
+    if (!found[0].connected)
+      found = this->backend_->wifi_networks();
+    // stock module: +QWSCAN:"ssid",WPA2_AES_PSK,52,02:00:00:00:00:01,6 with 100 + rssi
+    for (const WifiStatus &st : found)
+      e.send_bare_line("+QWSCAN:\"" + st.ssid + (st.open ? "\",OPEN," : "\",WPA2_AES_PSK,") +
+                       std::to_string(100 + st.rssi) + "," + lower_mac(st.bssid) + "," + std::to_string(st.channel));
     e.ok();
   });
 
@@ -559,9 +575,11 @@ void Fc41dEmulator::register_handlers_() {
       return;
     }
     this->ble_init_ = true;
+    this->ble_restored_ = false;
     e.ok();
   });
   e.on("QBLEADDR", [this](AtEngine &e, const AtCommand &) {
+    this->ble_restored_ = false;  // the first thing an MCU asks for when it sets BLE up
     e.send_bare_line("+QBLEADDR:" + lower_mac(this->ble_mac_));
     e.ok();
   });
@@ -591,6 +609,7 @@ void Fc41dEmulator::register_handlers_() {
   e.on("QBLEADVSTART", [this](AtEngine &e, const AtCommand &) {
     e.ok();
     this->ble_advertising_ = true;
+    this->ble_restored_ = false;
     this->backend_->ble_advertise(this->ble_name_, this->ble_service_, this->ble_chars_);
   });
   e.on("QBLEADVSTOP", [this](AtEngine &e, const AtCommand &) {

@@ -10,14 +10,13 @@
 #     shows up in the Marstek app as a *new* one: add it once. To keep its
 #     original identity, build marsmod-module.yaml with the stock module's BLE
 #     MAC instead.
-#   - No baked Wi-Fi. On first boot the module hosts an open access point
-#     "marsmod-" and the end of its MAC address, with a Wi-Fi setup page: join
-#     it and pick your network.
+#   - No baked Wi-Fi. Set it up over Bluetooth, as with the stock module: in
+#     the Marstek app, or with tools/fc41d-ble-flasher.html. The device's MCU
+#     hands it to the module, so this needs a running device.
 #   - No passwords, so no secrets.yaml is needed to build. The native API and
-#     ESPHome OTA are open on your LAN. And the access point comes back when the
-#     module has had no Wi-Fi for 90 seconds: whoever is in range then can
-#     control the device and install firmware. If you'd rather lock this down,
-#     build marsmod-module.yaml.
+#     ESPHome OTA are open on your LAN, and whoever is in Bluetooth range can
+#     move the module to another network. marsmod-module.yaml has a password
+#     for OTA.
 #
 # Build:  esphome compile examples/marsmod.yaml
 # The image to flash over the air is .esphome/build/marsmod/.pioenvs/marsmod/
@@ -55,10 +54,12 @@ ota:
   - platform: esphome
     id: esphome_ota
 
+# The network comes over Bluetooth (hame_at). For a module on the bench, without
+# a device, add `ap:` here and `captive_portal:` (36 KB of flash): an open access
+# point with a setup page, whenever there is no Wi-Fi.
 wifi:
-  ap:
-
-captive_portal:
+  # A restart also ends the Bluetooth connection, so only as a last resort.
+  reboot_timeout: 6h
 
 time:
   - platform: sntp

@@ -6,12 +6,15 @@ BLE server (bk72xx_ble_server) and an optional real connection to the Hame
 cloud using the broker, credentials and certificates the MCU itself provides.
 """
 
-from esphome import automation
+import copy
 from pathlib import Path
 
+from esphome import automation
+
 import esphome.codegen as cg
-from esphome.components import time as time_, uart
+from esphome.components import time as time_, uart, wifi
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome.const import CONF_DATA, CONF_ID, CONF_PAYLOAD, CONF_TIME_ID, CONF_TOPIC, CONF_TRIGGER_ID
 
 CODEOWNERS = ["@tomquist"]
@@ -37,6 +40,32 @@ hame_at_ns = cg.esphome_ns.namespace("hame_at")
 HameAtComponent = hame_at_ns.class_("HameAtComponent", cg.Component, uart.UARTDevice)
 SendToMcuAction = hame_at_ns.class_("SendToMcuAction", automation.Action)
 BleWriteAction = hame_at_ns.class_("BleWriteAction", automation.Action)
+
+
+def _wifi_over_bluetooth(validate):
+    """ESPHome wants a network, an access point or a component it knows to set
+    up Wi-Fi. With a Bluetooth server, hame_at does that too, so let `wifi:`
+    alone pass, as it does with improv_ble."""
+    if getattr(validate, "hame_at", False):
+        return validate
+
+    def final_validate(config):
+        full = fv.full_config.get()
+        if CONF_BLE_SERVER_ID not in (full.get("hame_at") or {}):
+            return validate(config)
+        full = copy.copy(full)
+        full.setdefault("improv_ble", {})
+        token = fv.full_config.set(full)
+        try:
+            return validate(config)
+        finally:
+            fv.full_config.reset(token)
+
+    final_validate.hame_at = True
+    return final_validate
+
+
+wifi.FINAL_VALIDATE_SCHEMA = _wifi_over_bluetooth(wifi.FINAL_VALIDATE_SCHEMA)
 
 uint8_vector = cg.std_vector.template(cg.uint8)
 

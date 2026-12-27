@@ -44,11 +44,6 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  ap:
-    ssid: ${name}
-    password: !secret ap_password
-
-captive_portal:
 
 web_server:
   port: 80

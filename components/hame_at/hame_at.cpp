@@ -56,6 +56,10 @@ int uart_rx_callback_set(int uport, hame_uart_callback callback, void *param);
 int uart_read_byte(int uport);
 }
 
+// wpa_psk_cache.h of the SDK, which does not compile as C++.
+extern "C" int wpa_psk_request(uint8_t *ssid, size_t ssid_len, char *passphrase, uint8_t *psk, size_t psk_len);
+extern "C" int wpa_psk_cal_pending();
+
 // UART1 (P10/P11, the FC41D's main UART: the MCU's side) is SDK port 0.
 static constexpr int MCU_UART_PORT = 0;
 
@@ -67,7 +71,14 @@ static void mcu_uart_rx(int port, void *param) {
 }
 #endif
 
+static constexpr uint32_t BLE_PREF_KEY = 0x48414D41;
+
 void HameAtComponent::setup() {
+  // Without a network ESPHome leaves the radio off, and with it lwIP: SNTP and the
+  // API server would then block forever. The scan turns it on.
+  if (!wifi::global_wifi_component->has_sta())
+    this->scan_wifi_();
+
   this->emulator_.engine().set_output([this](const uint8_t *data, size_t len) { this->write_array(data, len); });
   this->emulator_.engine().set_line_logger([](bool from_mcu, const std::string &line) {
     // Payloads can carry credentials (QMTCONN) and keys (QSSLCERT data is
@@ -112,6 +123,17 @@ void HameAtComponent::setup() {
         });
     }
     this->ble_->add_on_connection_callback([this](bool connected) { this->emulator_.ble_connected(connected); });
+    // For an MCU that will not set Bluetooth up again: its last setup. After
+    // the installation over the air there is none, but without Bluetooth
+    // nobody could set up the Wi-Fi.
+    this->ble_pref_ = global_preferences->make_preference<BleSetup>(BLE_PREF_KEY);
+    BleSetup saved{};
+    if (this->ble_pref_.load(&saved) && saved.name[0] != '\0') {
+      saved.name[sizeof(saved.name) - 1] = '\0';
+      this->emulator_.restore_ble(saved.name, saved.service, saved.advertising != 0);
+    } else {
+      this->emulator_.restore_ble(App.get_name().str().substr(0, 20), 0xFF00, true);
+    }
     this->ble_->add_on_mtu_callback([this](uint16_t mtu) { this->emulator_.ble_mtu(mtu); });
   }
 #endif
@@ -293,15 +315,119 @@ WifiStatus HameAtComponent::wifi_status() {
   return st;
 }
 
-void HameAtComponent::wifi_credentials(const std::string &ssid, const std::string & /*password*/) {
-  // ESPHome owns the station; app provisioning does not change it.
-  const std::string current = this->wifi_status().ssid;
-  if (ssid == current) {
-    ESP_LOGI(TAG, "App set up Wi-Fi '%s' (the network ESPHome is on)", ssid.c_str());
-  } else {
-    ESP_LOGW(TAG, "App set up Wi-Fi '%s', ignored: ESPHome manages Wi-Fi (on '%s'); change it in the YAML",
-             ssid.c_str(), current.c_str());
+void HameAtComponent::scan_wifi_() {
+  this->scan_ms_ = millis();
+  wifi::global_wifi_component->set_keep_scan_results(true);  // all, not only configured networks
+  wifi::global_wifi_component->start_scanning();
+}
+
+std::string HameAtComponent::sta_ssid_() {
+  // ESPHome has none selected while it scans again after a failure.
+  const std::string ssid = wifi::global_wifi_component->get_sta().get_ssid().str();
+  if (!ssid.empty())
+    this->last_sta_ = ssid;
+  return this->last_sta_;
+}
+
+std::vector<WifiStatus> HameAtComponent::wifi_networks() {
+  std::vector<WifiStatus> found;
+  auto *wifi = wifi::global_wifi_component;
+  if (wifi->has_sta()) {
+    // Not in range, or the wrong password. ESPHome uses the scanner; the name
+    // is enough for the device to go on.
+    found.resize(1);
+    found[0].ssid = this->sta_ssid_();
+    found[0].bssid = "00:00:00:00:00:00";
+    found[0].rssi = -90;
+    found[0].channel = 1;
+    return found;
   }
+  static constexpr size_t MAX_NETWORKS = 12;
+  static constexpr uint32_t SCAN_AGAIN_MS = 15000;
+  for (const auto &ap : wifi->get_scan_result()) {
+    if (ap.get_is_hidden())
+      continue;
+    // Strongest first, each name once.
+    const std::string name = ap.get_ssid().str();
+    size_t at = 0;
+    while (at < found.size() && found[at].ssid != name && found[at].rssi >= ap.get_rssi())
+      at++;
+    if (at < found.size() && found[at].rssi >= ap.get_rssi())
+      continue;
+    WifiStatus st;
+    st.ssid = name;
+    char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+    format_mac_addr_upper(ap.get_bssid().data(), mac);
+    st.bssid = mac;
+    st.rssi = ap.get_rssi();
+    st.channel = ap.get_channel();
+    st.open = !ap.get_with_auth();
+    found.insert(found.begin() + at, st);
+    for (size_t j = at + 1; j < found.size(); j++) {
+      if (found[j].ssid == st.ssid) {
+        found.erase(found.begin() + j);
+        break;
+      }
+    }
+    if (found.size() > MAX_NETWORKS)
+      found.pop_back();
+  }
+  if (millis() - this->scan_ms_ > SCAN_AGAIN_MS)  // for the next time
+    this->scan_wifi_();
+  return found;
+}
+
+bool HameAtComponent::wifi_credentials(const std::string &ssid, const std::string &password) {
+  // Wi-Fi setup over Bluetooth, from the app or tools/fc41d-ble-flasher.html.
+  // The meters and the micro inverter also send a test network of their
+  // maker's by themselves, and a B2500 "hellow" when it is reset.
+  // An HMG and a Venus go back to the last network by themselves if the new
+  // one does not work, maybe after the phone has gone.
+  const std::string current = this->wifi_status().ssid;
+  const bool back = current.empty() && ssid == this->last_network_;
+  if (ssid.empty() || ssid == "hellow" || !(this->emulator_.ble_session() || back)) {
+    ESP_LOGD(TAG, "Wi-Fi '%s' ignored: not set up over Bluetooth", ssid.c_str());
+    return false;
+  }
+  if (current == ssid)
+    return false;  // already there, whatever the password
+  auto *wifi = wifi::global_wifi_component;
+  const uint32_t hash = fnv1_hash(ssid + '\n' + password);
+  const wifi::WiFiAP sta = wifi->get_sta();
+  if (hash == this->credentials_hash_ || (sta.get_ssid() == ssid && sta.get_password() == password))
+    return false;  // repeated while joining
+  this->credentials_hash_ = hash;
+  this->last_sta_ = ssid;
+  if (!current.empty())
+    this->last_network_ = current;
+  ESP_LOGI(TAG, "Wi-Fi '%s' set up over Bluetooth", ssid.c_str());
+  wifi->set_keep_scan_results(false);
+  wifi->save_wifi_sta(ssid, password);
+  wifi->disable();
+#ifdef USE_BK72XX
+  // The SDK derives the key in a thread of its own, for a second. A join that
+  // needs it before it is there can miss it, and does nothing until ESPHome
+  // gives up after 46 s; an HMG has gone back to the last network by then. So
+  // derive it first: the SDK keeps it.
+  if (!password.empty())
+    wpa_psk_request(reinterpret_cast<uint8_t *>(const_cast<char *>(ssid.data())), ssid.size(),
+                    const_cast<char *>(password.c_str()), nullptr, 0);
+#endif
+  this->join_ms_ = millis();
+  this->set_interval("join", 50, [this]() {
+#ifdef USE_BK72XX
+    if (wpa_psk_cal_pending() && millis() - this->join_ms_ < 5000)
+      return;
+#endif
+    this->cancel_interval("join");
+#ifdef USE_BK72XX
+    // LibreTiny does not notice that a scan ended with the radio, and would not
+    // start the next one.
+    WiFi.scanDelete();
+#endif
+    wifi::global_wifi_component->enable();
+  });
+  return true;
 }
 
 void HameAtComponent::ble_advertise(const std::string &name, uint16_t service,
@@ -310,6 +436,8 @@ void HameAtComponent::ble_advertise(const std::string &name, uint16_t service,
   if (this->ble_ != nullptr) {
     ESP_LOGI(TAG, "MCU set up BLE: '%s', service 0x%04X", name.c_str(), service);
     this->ble_->start_advertising(name);
+    this->ble_stopped_ = false;
+    this->save_ble_(true);
     return;
   }
 #endif
@@ -320,7 +448,25 @@ void HameAtComponent::ble_stop_advertising() {
 #ifdef USE_BK72XX_BLE_SERVER
   if (this->ble_ != nullptr)
     this->ble_->stop_advertising();
+  // Saved only at a restart, to spare the flash.
+  this->ble_stopped_ = true;
 #endif
+}
+
+void HameAtComponent::save_ble_(bool advertising) {
+  BleSetup setup{}, saved{};
+  strncpy(setup.name, this->emulator_.ble_name().c_str(), sizeof(setup.name) - 1);
+  setup.service = this->emulator_.ble_service();
+  setup.advertising = advertising;
+  if (this->ble_pref_.load(&saved) && memcmp(&saved, &setup, sizeof(setup)) == 0)
+    return;
+  this->ble_pref_.save(&setup);
+  global_preferences->sync();
+}
+
+void HameAtComponent::on_shutdown() {
+  if (this->ble_stopped_)
+    this->save_ble_(false);
 }
 
 void HameAtComponent::ble_notify(uint16_t uuid, const std::vector<uint8_t> &data) {

@@ -12,7 +12,7 @@ What CI runs (`.github/workflows/ci.yml`):
 ```bash
 pip install esphome pytest
 pytest -q tests
-printf 'wifi_ssid: "ci"\nwifi_password: "ci-password"\nota_password: "ci-ota"\nap_password: "ci-ap-password"\n' > examples/secrets.yaml
+printf 'wifi_ssid: "ci"\nwifi_password: "ci-password"\nota_password: "ci-ota"\n' > examples/secrets.yaml
 esphome compile examples/marsmod.yaml
 esphome compile examples/marsmod-module.yaml
 esphome compile examples/b2500-module.yaml
@@ -26,7 +26,7 @@ message parser; a test that fails without the fix is the bar.
 
 ## Constraints
 
-- **Flash is tight.** `examples/marsmod.yaml` uses about 91% of the 1058 KB app
+- **Flash is tight.** `examples/marsmod.yaml` uses about 88% of the 1058 KB app
   partition, and its packed update (`.ota.rbl`) must stay below 679,936 bytes. Report the flash change of anything that adds code
   (the `Flash:` line of `esphome compile`). Strings, logs and generated
   entities all count.

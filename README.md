@@ -130,27 +130,24 @@ sequenceDiagram
 ## Using it
 
 - `examples/marsmod.yaml` builds one image for all devices. It needs no
-  settings: join its open access point, `marsmod-` and the end of the module's
-  MAC address, pick your network on the page that opens, then add the device in
-  Home Assistant. It has no passwords, and the access point comes back when
-  the module has had no Wi-Fi for 90 seconds. Whoever is in range then can
-  control the device and install firmware.
+  settings: set up the Wi-Fi in the Marstek app as with the stock module, over
+  Bluetooth, then add the device in Home Assistant. It has no passwords:
+  whoever is on your network can control the device and install firmware, and
+  whoever is in Bluetooth range can move it to a network of their own.
 - `examples/marsmod-module.yaml` is the same for one device, with the stock
   module's Bluetooth address, your Wi-Fi and passwords. Prefer it when you
   can: the device derives its identity from that address, so it stays the same
   device in the Marstek app.
 
-Its `secrets.yaml` needs `wifi_ssid`, `wifi_password`, `ota_password` and
-`ap_password` (at least 8 characters). Anyone who reaches the ESPHome API can
-change the device's settings. API encryption protects it on your network as
-well, but costs 44 KB of flash. That only fits without the setup page and with
-one device family:
+Its `secrets.yaml` needs `wifi_ssid`, `wifi_password` and `ota_password`.
+Anyone who reaches the ESPHome API can change the device's settings. API
+encryption protects it on your network as well, but costs 44 KB of flash. That
+only fits with one device family:
 
 ```yaml
 api:
   encryption:
     key: !secret api_key
-captive_portal: !remove
 hame_auto:
   families: [venus]
 ```
@@ -171,6 +168,22 @@ The rest of the example config sets up the board (`bk72xx`,
 `generic-bk7231n-qfn32`), the UART to the MCU, the BLE server and the
 `hame_at` component.
 
+### Wi-Fi over Bluetooth
+
+There is no access point. The device passes the network that the app sends over
+Bluetooth on to the module, which joins it and keeps it, also through updates.
+If your YAML has a network, change it there too: an update with a changed config
+or another ESPHome version goes back to that one.
+Instead of the app you can use `tools/fc41d-ble-flasher.html` (step 4). To
+change the network, do the same again. If the new one does not work, enter the
+right one; Bluetooth stays available.
+
+- The device has to be running, since the network comes through it. For a module
+  on the bench, add `ap:` to `wifi:` and `captive_portal:` (36 KB of flash).
+- A network is only taken while a phone is connected over Bluetooth. Some
+  devices come with a test network of their maker's.
+- When the module alone restarts, Bluetooth can take 45 seconds to come back.
+
 ### `hame_at` options
 
 | Option | Default | What it does |
@@ -190,7 +203,8 @@ A device's MQTT topics contain its type, such as `HMG-50`. `hame_auto` looks
 that up in its tables, asks for the status with that model's requests, and
 learns which values this device reports. ESPHome needs to know its entities
 when it starts, so the module saves what it learned and **restarts once** to
-show them, about ten seconds after the device first connected. It does so
+show them, about ten seconds after the device first connected. While a phone is
+connected over Bluetooth, it waits for up to three minutes. It restarts
 again when it is put into another device or the device's firmware is updated,
 and at most ten minutes after the device started to report something new, such
 as a meter.
@@ -208,7 +222,7 @@ as a meter.
 |---|---|---|
 | B2500 v1 | `HMB` | `cells`, `calibration` |
 | B2500 v2/v3 | `HMA`, `HMF`, `HMK`, `HMJ` | `cells`, `calibration`, `electrical` |
-| Venus C/E, Venus E 3.0, Venus A, Venus D | `HMG`, `VNSE3`, `VNSA`, `VNSD` | `bms`; `packs` (A and D) |
+| Venus C/E, Venus E 3.0, Venus A, Venus D | `HMG`, `VNSE3`, `VNSA`, `VEPRO`, `VNSD` | `bms`; `packs` (A and D) |
 | Venus E Mini | `VNSEMINI` | |
 | Jupiter, Jupiter Plus | `HMN`, `HMM`, `JPLS` | `bms` |
 | Micro inverter | `HMI` | |
@@ -251,7 +265,7 @@ uses it with these B2500 v2 profiles:
 
 | Profile | Adds | Request |
 |---|---|---|
-| `devices/b2500-v2.yaml` | status, settings, schedule, CT diagnosis | `cd=1` every 60 s, `cd=28` every 5 min |
+| `devices/b2500-v2.yaml` | status, settings, schedule, CT diagnosis | `cd=01` every 60 s, `cd=28` every 5 min. The settings need firmware HMJ 110, others 215; `hame_auto` also knows the older codes. |
 | `devices/b2500-v2-electrical.yaml` | input, output and battery voltages and currents | `cd=16` every 60 s |
 | `devices/b2500-v2-cells.yaml` | cell voltages per pack, min/max/average/spread | `cd=13` every 60 s |
 
@@ -394,7 +408,7 @@ the app partition from the UF2, so the module's bootloader stays, and
    ```
 
 2. Create `examples/secrets.yaml` with `wifi_ssid`, `wifi_password`,
-   `ota_password` and `ap_password`, then build and flash:
+   and `ota_password`, then build and flash:
 
    ```bash
    esphome compile examples/marsmod-module.yaml
@@ -460,7 +474,7 @@ the battery, and send the firmware URL.
 The URL it points at is `examples/marsmod.yaml` — a single prebuilt
 image that needs no per-unit settings: it takes a stable identity from the
 chip (so the battery shows up in the Marstek app as a new device to add once)
-and asks for Wi-Fi on its setup access point (`marsmod-…`) on first boot. It's published with
+and gets its Wi-Fi over Bluetooth, from the same page or the app. It's published with
 each release, and the flasher is prefilled with that URL.
 
 This is **unproven and can brick the module** (recovery then needs a wired
@@ -471,13 +485,12 @@ keeping the battery's original identity and of a working recovery path, use
 
 ## Known limits
 
-- **Flash.** `examples/marsmod.yaml` uses about 91% of the app partition
+- **Flash.** `examples/marsmod.yaml` uses about 88% of the app partition
   (1058 KB). An update must also fit the 664 KB (679,936 bytes) download
   partition in its packed form (`.ota.rbl`). The build fails if it does not,
   since the module could then never be updated over the air again. To make
   room:
-  - `captive_portal:` saves 36 KB, with the web server it pulls in. Without
-    it, the fallback access point still takes OTA updates from ESPHome.
+  - `families:` on `hame_auto` leaves out the devices you do not have.
   - `fast_tls: false` on `hame_at` saves 3 KB. TLS handshakes then take
     about twice as long: 11 s instead of 5.7 s to Hame's AWS endpoint.
 - **RAM.** On the eval kit about 50 KB of heap stay free with BLE and the API.
@@ -499,9 +512,8 @@ keeping the battery's original identity and of a working recovery path, use
     and takes 5.7 s, nearly all of it the RSA signature (11 s without
     `fast_tls`).
 - **Battery firmware updates** are blocked unless `allow_mcu_ota: true`.
-- **Wi-Fi provisioning.** ESPHome manages Wi-Fi. Setting up Wi-Fi from the
-  Marstek app succeeds for the network ESPHome is already on; a different
-  network is ignored and logged.
+- **Wi-Fi names** with a comma or a quote do not get through over Bluetooth.
+  Put those in the YAML.
 
 ## Development
 

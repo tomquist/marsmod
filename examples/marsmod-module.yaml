@@ -7,8 +7,9 @@
 # backup (or in a capture of the module's UART):
 #   ltchiptool flash read bk7231n fc41d-stock.bin
 #
-# secrets.yaml needs wifi_ssid, wifi_password, ota_password and ap_password (at
-# least 8 characters).
+# secrets.yaml needs wifi_ssid, wifi_password and ota_password. A network set up
+# in the app later replaces this one until the next update with a changed config
+# or another ESPHome version, so change it here too.
 
 substitutions:
   name: marsmod-module
@@ -23,9 +24,6 @@ esphome:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  ap:
-    ssid: ${name}
-    password: !secret ap_password
 
 ota:
   - platform: esphome

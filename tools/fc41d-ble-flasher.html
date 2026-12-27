@@ -33,7 +33,7 @@
   .warn b { color: var(--warn-fg); }
   .warn ul { margin: 8px 0 0; padding-left: 20px; }
   label { display: block; font-weight: 600; margin-bottom: 6px; }
-  input[type=text] {
+  input[type=text], input[type=password] {
     width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--bg); color: var(--fg); font: inherit; font-family: var(--mono); font-size: 13px;
   }
@@ -68,7 +68,7 @@
 <body>
 <main>
   <h1>FC41D BLE flasher</h1>
-  <p class="sub">Flash <a href="https://github.com/tomquist/marsmod">marsmod</a> onto a Marstek B2500's Wi-Fi module over Bluetooth, without opening the case.</p>
+  <p class="sub">Flash <a href="https://github.com/tomquist/marsmod">marsmod</a> onto a Marstek B2500's Wi-Fi module over Bluetooth, without opening the case, and set up its Wi-Fi (any device).</p>
 
   <div class="warn">
     <b>Experimental — this can brick the module.</b>
@@ -101,7 +101,7 @@
     </div>
     <details>
       <summary>Can't find the device?</summary>
-      <p style="color:var(--muted)">The B2500 advertises as <code>HMx-1_xxxx</code> and exposes service <code>FF00</code>.
+      <p style="color:var(--muted)">The device exposes service <code>FF00</code> under a name such as <code>HM…</code>, <code>MST_…</code> or, right after flashing, <code>marsmod-xxxxxx</code>. After a restart it can take a minute to appear.
       Only one Bluetooth central can be connected at a time, so close the Marstek app first. Make sure Bluetooth is on and the battery is awake.</p>
     </details>
   </div>
@@ -115,6 +115,18 @@
       <button id="flash" class="danger" disabled>Flash FC41D</button>
     </div>
     <p style="margin:10px 0 0; color:var(--muted)">Sends command <code>0x24</code> (&ldquo;upload fc41d fw&rdquo;) with the URL. The module then downloads and reflashes itself, and drops off Bluetooth. Watch its behaviour and the log below.</p>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">4 · Wi-Fi</h2>
+    <p style="margin:0 0 10px; color:var(--muted)">After flashing, connect again (step 2) and give the module your network, 2.4 GHz only. This is the same command the Marstek app sends, so you can also use the app.</p>
+    <label for="ssid">Network name (SSID)</label>
+    <input type="text" id="ssid" autocomplete="off" spellcheck="false">
+    <label for="wifipw" style="margin-top:10px">Password</label>
+    <input type="password" id="wifipw" autocomplete="off">
+    <div class="row" style="margin-top:12px">
+      <button id="wifi" disabled>Set up Wi-Fi</button>
+    </div>
   </div>
 
   <div class="panel">
@@ -138,6 +150,7 @@ const DEFAULT_FIRMWARE_URL = "https://github.com/tomquist/marsmod/releases/lates
 // --- B2500 BLE constants (0000ffxx-0000-1000-8000-00805f9b34fb) ---
 const SERVICE = 0xff00, CHAR_WRITE = 0xff01, CHAR_NOTIFY = 0xff02;
 const CMD_FLASH_FC41D = 0x24;   // "upload fc41d fw": payload 0xAA + url, stores URL + arms AT+QWLANOTA
+const CMD_WIFI = 0x05;          // payload ssid + "<.,.>" + password
 const CMD_DEVICE_INFO = 0x04, CMD_FC41D_INFO = 0x23;
 
 const $ = s => document.querySelector(s);
@@ -209,8 +222,8 @@ function onNotify(ev) {
   }
 }
 
-async function send(frame) {
-  log("TX  " + hex(frame), "tx");
+async function send(frame, secret) {
+  log("TX  " + (secret ? `command 0x${hex(frame.slice(3, 4))}, ${frame.length} bytes` : hex(frame)), "tx");
   // Commands are sent twice for delivery reliability (per the B2500 BLE protocol).
   for (let i = 0; i < 2; i++) {
     if (writeChar.writeValueWithoutResponse) await writeChar.writeValueWithoutResponse(frame);
@@ -246,12 +259,37 @@ async function flash() {
   } catch (e) { log("Flash failed: " + e.message, "err"); }
 }
 
+async function setWifi() {
+  const ssid = $("#ssid").value, password = $("#wifipw").value;
+  const bytes = s => new TextEncoder().encode(s).length;
+  const data = new TextEncoder().encode(`${ssid}<.,.>${password}`);
+  if (bytes(ssid) > 32) return log("The name is longer than 32 bytes.", "err");
+  if (password && (bytes(password) < 8 || bytes(password) > 63))
+    return log("The password must have 8 to 63 characters, or none for an open network.", "err");
+  if (/[,"]/.test(ssid)) return log("The device cannot pass on a name with a comma or a quote.", "err");
+  try {
+    log(`Setting up Wi-Fi "${ssid}"…`, "note");
+    // A busy device drops a command now and then. Repeating it does no harm.
+    for (let i = 0; i < 3; i++) {
+      if (i) await new Promise(r => setTimeout(r, 1000));
+      await send(encodeFrame(CMD_WIFI, data), true);
+    }
+    log("Sent. The module joins within about 15 seconds and then shows up in Home Assistant.", "rx");
+    log("Close this page then: the module restarts once to show the device's entities.", "note");
+    log("If it does not, check the name and the password and send them again.", "note");
+  } catch (e) { log("Wi-Fi setup failed: " + e.message, "err"); }
+}
+
 function setConnected(c) {
   const s = $("#status");
   s.classList.toggle("connected", c);
   s.lastChild.textContent = c ? "Connected" : "Not connected";
   $("#info").disabled = !c;
+  updateWifiButton();
   updateFlashButton();
+}
+function updateWifiButton() {
+  $("#wifi").disabled = !($("#status").classList.contains("connected") && $("#ssid").value);
 }
 function updateFlashButton() {
   const connected = $("#status").classList.contains("connected");
@@ -263,6 +301,8 @@ $("#info").addEventListener("click", readInfo);
 $("#flash").addEventListener("click", flash);
 $("#ack").addEventListener("change", updateFlashButton);
 $("#url").addEventListener("input", updateFlashButton);
+$("#ssid").addEventListener("input", updateWifiButton);
+$("#wifi").addEventListener("click", setWifi);
 $("#url").value = DEFAULT_FIRMWARE_URL;
 log("Ready. Connect to the battery, then flash. The firmware URL is prefilled.", "note");
 </script>

@@ -31,6 +31,7 @@ struct WifiStatus {
   std::string bssid;  // "aa:bb:cc:dd:ee:ff"
   int rssi{0};
   int channel{0};
+  bool open{false};  // no password
   std::string ip;
   std::string gateway;
   std::string netmask;
@@ -83,8 +84,12 @@ class Fc41dBackend {
   virtual ~Fc41dBackend() = default;
 
   virtual WifiStatus wifi_status() = 0;
-  /// The MCU stored station credentials (app provisioning). Default: ignore.
-  virtual void wifi_credentials(const std::string & /*ssid*/, const std::string & /*password*/) {}
+  /// The networks in range while there is no connection. A Jupiter does not
+  /// start Bluetooth, and with it Wi-Fi setup, before it has seen one.
+  virtual std::vector<WifiStatus> wifi_networks() { return {}; }
+  /// The MCU stored station credentials (Wi-Fi setup in the app). True if the
+  /// station now leaves its network, if any, for this one. Default: ignore.
+  virtual bool wifi_credentials(const std::string & /*ssid*/, const std::string & /*password*/) { return false; }
 
   /// The MCU finished its BLE setup and asked to advertise.
   virtual void ble_advertise(const std::string & /*name*/, uint16_t /*service*/,
@@ -136,12 +141,13 @@ class Fc41dEmulator {
   static constexpr uint32_t WIFI_IDLE_MS = 2500;       // announce Wi-Fi only once the MCU is quiet...
   static constexpr uint32_t WIFI_MAX_MS = 20000;       // ...but no later than this after boot
   static constexpr uint32_t DHCP_MS = 100;             // GOT_IP after WLAN_CONNECTED (stock: 100 ms)
-  static constexpr uint32_t WIFI_JOIN_MS = 3000;       // after AT+QSTAAPINFO[DEF] (stock: 3.2 s)
+  static constexpr uint32_t WIFI_JOIN_MS = 3000;       // after AT+QSTAAPINFO[DEF] with a new network (stock: 3.2 s)
   static constexpr uint32_t REJOIN_URC_MS = 300;       // join URCs when already up
   static constexpr uint32_t REANNOUNCE_MS = 8000;      // re-announce if the MCU ignored GOT_IP
   static constexpr uint8_t REANNOUNCE_MAX = 3;
   static constexpr uint32_t MQTT_HINT_MS = 45000;      // "session lost" if the MCU opened none since our start
   static constexpr uint8_t MQTT_HINT_MAX = 3;
+  static constexpr uint32_t BLE_RESUME_MS = 45000;     // advertise again if the MCU did not set BLE up since our start
   static constexpr uint32_t TRAN_GAP_MS = 20;          // send a partial chunk after this pause
   static constexpr uint32_t HTTP_RESULT_MIN_MS = 300;  // +QHTTPGET/POST at least this long after OK
 
@@ -172,6 +178,13 @@ class Fc41dEmulator {
   void ble_mtu(uint16_t mtu);
   /// A message from the broker; delivered if the MCU subscribed to a matching
   /// filter. Returns whether it was delivered.
+  /// The Bluetooth setup from before the module's restart. An MCU that did not
+  /// restart too (Venus, Jupiter) does not send it again.
+  void restore_ble(const std::string &name, uint16_t service, bool advertising) {
+    this->ble_name_ = name;
+    this->ble_service_ = service;
+    this->ble_restored_ = advertising;
+  }
   /// A certificate/key from before the module's restart: the MCU is told that it is there.
   void restore_cert(const std::string &kind, const std::string &pem);
 
@@ -182,6 +195,7 @@ class Fc41dEmulator {
 
   // --- State, for diagnostics ---
   const std::string &ble_name() const { return this->ble_name_; }
+  uint16_t ble_service() const { return this->ble_service_; }
   bool ble_advertising() const { return this->ble_advertising_; }
   bool ble_session() const { return this->ble_session_; }
   bool mqtt_connected() const { return this->mqtt_conn_; }
@@ -226,6 +240,7 @@ class Fc41dEmulator {
   void later_(uint32_t ms, std::function<void()> fn);
   void reset_state_();
   void wifi_tick_();
+  void ble_resume_();
   void announce_wifi_();
   void wifi_lost_();
   void net_used_() { this->net_used_ms_ = this->now_; }
@@ -260,6 +275,7 @@ class Fc41dEmulator {
   uint8_t reannounced_{0};
 
   // BLE
+  bool ble_restored_{false};  // restore_ble(), and nothing from the MCU yet
   std::string ble_name_;
   uint16_t ble_service_{0};
   std::vector<uint16_t> ble_chars_;

@@ -129,7 +129,7 @@ covers every command except `QBLETRANMODE`.
 | Group | Commands the MCU sends | What marsmod does |
 |---|---|---|
 | System | `AT+QRST`, `AT+QVERSION`, `AT+QWLANOTA=<url>` | `QRST` gives a fake reboot banner. `QVERSION` returns `module_version` (the MCU reports it to the cloud as `fcv`/`fc4_v`). **`QWLANOTA` is answered with `ERROR` and never executed**, so the cloud can't overwrite marsmod. |
-| Wi-Fi | `AT+QSTAAPINFODEF=<ssid>,<pwd>`, `AT+QSTAST`, `AT+QGETWIFISTATE`, `AT+QGETIP=station` | ESPHome's `wifi:` owns the radio. Credential writes are answered `OK` and logged. The real state, SSID, RSSI and IP are reported, with `+QSTASTAT` URCs on connect and disconnect. |
+| Wi-Fi | `AT+QSTAAPINFODEF=<ssid>,<pwd>`, `AT+QSTAST`, `AT+QGETWIFISTATE`, `AT+QGETIP=station` | ESPHome's `wifi:` owns the radio. It takes the credentials while a phone is connected over BLE. `QWSCAN` lists the networks in range, or the configured one: the Jupiter and the Venus E Mini set up BLE only once it lists any. The real state, SSID, RSSI and IP are reported, with `+QSTASTAT` URCs on connect and disconnect. |
 | BLE | `AT+QBLEINIT=2`, `AT+QBLEADDR?`, `AT+QBLENAME=<type>_<4 hex>`, `AT+QBLEGATTSSRV=FF00`, `AT+QBLEGATTSCHAR=ff01/ff02/ff06`, `AT+QBLEADVPARAM`, `AT+QBLEADVSTART`, `AT+QBLETRANMODE=ff02` (not in the manual), `AT+QBLEGATTSNTFY=ff02,<len>,<hex>` | Mapped onto `bk72xx_ble_server`; see §4.3. `QBLEADDR?` **must return the stock BLE MAC** (`ble_mac`): the MCU derives its device id, BLE name and cloud identity from it. |
 | MQTT | `AT+QMTCFG`, `AT+QMTOPEN=0,"host",port`, `AT+QMTCONN=0,"id"[,"user","pwd"]`, `AT+QMTSUB=0,1,"…/App/<id>/ctrl",0`, `AT+QMTPUB=0,0,0,0,"…/device/<id>/ctrl",len,"<payload>"`, `AT+QMTCLOSE` | The session ends on the module and is forwarded to the cloud; see §4.1. |
 | TLS | `AT+QSSLCERT="CA"/"User Cert"/"User Key",2,<len>` + raw bytes, `AT+QSSLCERT?`, `AT+QSSLCFG` | The PEMs are kept for the cloud link; see §4.1. |
@@ -328,9 +328,18 @@ The MCU's MQTT session always ends on the module, so the MCU is always
 
 ### 4.2 Wi-Fi, time, identity
 
-- **Wi-Fi:** ESPHome's `wifi:` plus the fallback access point. Credentials
-  the app pushes over BLE (cmd `0x05` → `QSTAAPINFODEF`) succeed for the
-  network ESPHome is already on; a different network is ignored and logged.
+- **Wi-Fi:** ESPHome's `wifi:`, without an access point. The app pushes the
+  network over BLE (cmd `0x05`) and every MCU passes it on with
+  `QSTAAPINFODEF`; `hame_at` saves it in ESPHome and joins.
+  - Only while a phone is connected: the meters and the HMI send a test network
+    of their maker's by themselves, and a B2500 "hellow" after a reset.
+  - A B2500 repeats the command until it is online, so repeats do nothing. A
+    Venus and an HMG go back to the last network after some seconds.
+  - The key is derived before the join starts. The SDK does that in a thread of
+    its own, and a join that needs the key earlier can hang for 46 seconds.
+  - Most MCUs set BLE up once, when they start. After a restart of the module
+    alone, `hame_at` advertises again by itself after 45 seconds, with the last
+    name or, after the first installation, its own.
 - **Time:** SNTP in ESPHome, served to the MCU as the `getDateInfo` reply.
 - **Identity:** `QBLEADDR?` returns `ble_mac` and `QVERSION` returns
   `module_version`. Getting these wrong changes the device id the MCU puts in
