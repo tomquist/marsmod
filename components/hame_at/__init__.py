@@ -33,6 +33,7 @@ CONF_TIME = "time"
 CONF_DEVICE_CONFIG = "device_config"
 CONF_REPORTS = "reports"
 CONF_BLE_SERVER_ID = "ble_server_id"
+CONF_BLE_WINDOW = "ble_window"
 CONF_ON_MCU_PUBLISH = "on_mcu_publish"
 CONF_ON_BLE_NOTIFY = "on_ble_notify"
 
@@ -133,6 +134,11 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_FAST_TLS, default=True): cv.boolean,
             cv.Optional(CONF_TIME_ID): cv.use_id(time_.RealTimeClock),
             cv.Optional(CONF_BLE_SERVER_ID): cv.use_id(BK72xxBLEServer),
+            # How long after a start, if the `bluetooth` switch is off. A minute
+            # is just enough to open the app.
+            cv.Optional(CONF_BLE_WINDOW, default="2min"): cv.All(
+                cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(seconds=30), max=cv.TimePeriod(hours=24))
+            ),
             cv.Optional(CONF_ON_MCU_PUBLISH): automation.validate_automation(
                 {
                     cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(
@@ -203,6 +209,7 @@ async def to_code(config):
     if CONF_BLE_MAC in config:
         cg.add(var.set_ble_mac(config[CONF_BLE_MAC]))
     cg.add(var.set_cloud_enabled(config[CONF_CLOUD]))
+    cg.add(var.set_ble_window(config[CONF_BLE_WINDOW]))
     access = config[CONF_CLOUD_ACCESS]
     cg.add(var.set_mqtt_mode(CLOUD_MODES[access[CONF_MQTT]]))
     cg.add(var.set_http_mode(HameEndpoint.TIME, access[CONF_TIME]))

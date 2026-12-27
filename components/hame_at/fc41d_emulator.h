@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <deque>
 #include <string>
 #include <vector>
@@ -147,6 +148,7 @@ class Fc41dEmulator {
   static constexpr uint8_t REANNOUNCE_MAX = 3;
   static constexpr uint32_t MQTT_HINT_MS = 45000;      // "session lost" if the MCU opened none since our start
   static constexpr uint8_t MQTT_HINT_MAX = 3;
+  static constexpr uint32_t MQTT_RESUME_MS = 10000;    // ...and the saved session goes on if that did not help
   static constexpr uint32_t BLE_RESUME_MS = 45000;     // advertise again if the MCU did not set BLE up since our start
   static constexpr uint32_t TRAN_GAP_MS = 20;          // send a partial chunk after this pause
   static constexpr uint32_t HTTP_RESULT_MIN_MS = 300;  // +QHTTPGET/POST at least this long after OK
@@ -184,6 +186,11 @@ class Fc41dEmulator {
     this->ble_name_ = name;
     this->ble_service_ = service;
     this->ble_restored_ = advertising;
+  }
+  /// The MCU's MQTT session from before the module's restart, for an MCU that
+  /// does not notice the restart.
+  void restore_mqtt(const MqttSession &session, const std::vector<std::string> &topics) {
+    this->mqtt_saved_ = std::make_unique<SavedMqtt>(SavedMqtt{session, topics});
   }
   /// A certificate/key from before the module's restart: the MCU is told that it is there.
   void restore_cert(const std::string &kind, const std::string &pem);
@@ -241,6 +248,7 @@ class Fc41dEmulator {
   void reset_state_();
   void wifi_tick_();
   void ble_resume_();
+  void mqtt_resume_();
   void announce_wifi_();
   void wifi_lost_();
   void net_used_() { this->net_used_ms_ = this->now_; }
@@ -266,6 +274,7 @@ class Fc41dEmulator {
   uint32_t last_rx_ms_{0};
   bool mqtt_opened_{false};  // AT+QMTOPEN seen since the module started
   uint8_t mqtt_hints_{0};
+  uint32_t hint_ms_{0};
   bool wifi_up_{false};
   bool got_ip_{false};
   bool wifi_asked_{false};
@@ -294,12 +303,18 @@ class Fc41dEmulator {
   bool mqtt_open_{false};
   bool mqtt_conn_{false};
   std::vector<std::string> mqtt_topics_;
+  struct SavedMqtt {
+    MqttSession session;
+    std::vector<std::string> topics;
+  };
+  std::unique_ptr<SavedMqtt> mqtt_saved_;  // restore_mqtt(), until the MCU opens one
 
   // HTTP
   std::string http_url_;
   std::string http_content_type_{"application/x-www-form-urlencoded"};
   std::vector<std::pair<std::string, std::string>> http_headers_;
   std::string http_body_;
+  bool http_unread_{false};
   bool http_busy_{false};
   uint32_t http_since_{0};      // when the request started
   uint32_t http_done_{0};       // when its result, or the answer to QHTTPREAD, was sent...

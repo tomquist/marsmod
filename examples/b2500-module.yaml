@@ -146,6 +146,9 @@ switch:
   - platform: hame_at
     cloud:
       name: Cloud access
+    # Off: Bluetooth only for two minutes after the device starts.
+    bluetooth:
+      name: Bluetooth
 
 text_sensor:
   - platform: hame_at

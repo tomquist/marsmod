@@ -184,6 +184,21 @@ right one; Bluetooth stays available.
   devices come with a test network of their maker's.
 - When the module alone restarts, Bluetooth can take 45 seconds to come back.
 
+### Bluetooth only after a start
+
+Bluetooth has no password, just as with the stock module: anyone in range can
+control the device and move it to another network. If you do not use the app over
+Bluetooth, turn off the **Bluetooth** switch in Home Assistant. Then it is only
+on
+
+- for two minutes (`ble_window`) after the device or the module starts, or the
+  last phone disconnects, so to use the app switch the device off and on. After
+  a restart of the module alone, the two minutes can start 45 seconds later.
+- as long as no Wi-Fi is set up.
+
+A phone that is connected when you turn the switch off is disconnected. If the
+Wi-Fi is set up but gone, e.g. after a new router, a start is the way in, too.
+
 ### `hame_at` options
 
 | Option | Default | What it does |
@@ -194,6 +209,7 @@ right one; Bluetooth stays available.
 | `cloud_access` | see below | Per kind of traffic: passed through or answered locally. |
 | `allow_mcu_ota` | `false` | Let the battery download its own firmware updates. |
 | `fast_tls` | `true` | Builds mbedTLS's bignum code in ARM mode: TLS handshakes about twice as fast (5.7 s instead of 11 s to Hame's AWS endpoint), for about 3 KB of flash. |
+| `ble_window` | `2min` | How long Bluetooth stays on after a start if the `bluetooth` switch is off (30 s to 24 h). |
 | `time_id`, `ble_server_id` | | The clock for local time answers, and the BLE server for the app. |
 | `on_mcu_publish`, `on_ble_notify` | | Triggers: everything the MCU publishes over MQTT, and every BLE notification it sends. |
 
@@ -512,10 +528,6 @@ keeping the battery's original identity and of a working recovery path, use
     and takes 5.7 s, nearly all of it the RSA signature (11 s without
     `fast_tls`).
 - **Battery firmware updates** are blocked unless `allow_mcu_ota: true`.
-- **B2500 firmware 121 to 124** does not notice a restart of the module alone, so
-  MQTT stays away until the battery is switched off and on, once after learning
-  and after each update (seen in marsemu). Later versions reconnect in about a
-  minute.
 - **Wi-Fi names** with a comma or a quote do not get through over Bluetooth.
   Put those in the YAML.
 

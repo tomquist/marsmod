@@ -223,6 +223,38 @@ static void test_mqtt_before_got_ip() {
   EXPECT(all.find("+QSTASTAT:GOT_IP") != std::string::npos);
 }
 
+static void test_session_goes_on_after_a_module_restart() {
+  MqttSession session;
+  session.client_id = "mst_aabbccddeeff";
+  const std::string topic = "hame_energy/HMB-1/App/aabbccddeeff/ctrl";
+  auto busy = [](Harness &h, int seconds) {
+    for (int i = 0; i < seconds; i++)
+      h.cmd("AT+QISTATE?", 1000);
+  };
+  // The hint comes first; an MCU that ignores it keeps its old session.
+  Harness h;
+  h.emu.restore_mqtt(session, {topic});
+  busy(h, 50);
+  EXPECT(!h.emu.mqtt_connected());
+  busy(h, 12);
+  EXPECT(h.emu.mqtt_connected());
+  EXPECT_STR(h.backend.session.client_id, "mst_aabbccddeeff");
+  EXPECT_EQ(h.backend.subscribed.size(), 1u);
+  EXPECT(h.emu.mqtt_receive(topic, "cd=1"));
+  h.out.clear();
+  busy(h, 200);
+  EXPECT(h.out.find("+QMTSTAT") == std::string::npos);
+
+  // Not if the MCU sets itself up, even without MQTT in the end.
+  for (const char *command : {"AT+QMTCFG=\"version\",0,4", "AT+QSSLCERT=\"CA\",0", "AT+QRST"}) {
+    Harness g;
+    g.emu.restore_mqtt(session, {topic});
+    g.cmd(command);
+    busy(g, 200);
+    EXPECT(!g.emu.mqtt_connected());
+  }
+}
+
 static void test_session_lost_with_a_module_restart() {
   auto hints = [](const std::string &s) {
     int n = 0;
@@ -661,6 +693,7 @@ static void test_http() {
   h.tick(60);
   EXPECT_STR(h.out, "\r\n+QHTTPGET: 0,200,29\r\n");
   EXPECT_STR(h.cmd("AT+QHTTPREAD=60"), "\r\nCONNECT\r\n_2026_11_01_21_30_00_04_0_0_0OK\r\n\r\n+QHTTPREAD: 0\r\n");
+  EXPECT_STR(h.cmd("AT+QHTTPREAD=60"), "ERROR\r\n");  // once only, as on the stock module
 
   // A message must not reach the MCU between its request and QHTTPREAD.
   h.cmd("AT+QMTOPEN=0,\"broker\",8883", 100);
@@ -698,6 +731,16 @@ static void test_http() {
   h.out.clear();
   h.tick(2600);
   EXPECT_STR(h.out, "\r\n+QMTRECV: 0,0,\"a/ctrl\",4,\"cd=4\"\r\n");
+
+  // Nothing from the session before.
+  h.tick(3000);
+  EXPECT(h.emu.mqtt_receive("a/ctrl", "cd=4"));
+  EXPECT(h.emu.mqtt_receive("a/ctrl", "old"));
+  h.cmd("AT+QMTCONN=0,\"x\"", 1);
+  h.cmd("AT+QMTSUB=0,1,\"a/ctrl\",0", 1);
+  h.out.clear();
+  h.tick(5000);
+  EXPECT(h.out.find("old") == std::string::npos);
 
   // An MCU that asks its meter over HTTP without a pause gets messages as well.
   h.tick(3000);
@@ -841,6 +884,7 @@ int main() {
   test_deaf_until_ready();
   test_mqtt_before_got_ip();
   test_session_lost_with_a_module_restart();
+  test_session_goes_on_after_a_module_restart();
   test_ble_goes_on_after_a_module_restart();
   test_wifi_asked_and_reannounce();
   test_system();

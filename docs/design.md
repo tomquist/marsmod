@@ -231,7 +231,9 @@ FC41D emulation, the Hame build answers with a bare `OK\r\n` too.
   `ERROR` while down. `QGETIP` while down: all fields `0.0.0.0` and `OK`.
 - **HTTP.** `+QHTTPGET: 0,200` (no length) 90 ms after `OK` on a fast network.
   `QHTTPREAD`: `\r\nCONNECT\r\n<body>OK\r\n\r\n+QHTTPREAD: 0\r\n`; the body
-  runs straight into `OK`. The real getDateInfo answer is
+  runs straight into `OK`. A second `QHTTPREAD`, or one before the result, gets
+  `ERROR` (seen in marsemu with the stock image). A B2500 V121 reads until then
+  and otherwise restarts the module after 20 s. The real getDateInfo answer is
   `_2026_11_04_16_54_28_04_0_0_0`, the format answered locally.
 - **MQTT.** `QMTOPEN` to an unreachable broker: `OK`, then `+QMTOPEN: 0,-1`
   after 30 s; `QMTCONN`/`SUB`/`PUB`/`DISC`/`CLOSE` without a session →
@@ -315,7 +317,11 @@ The MCU's MQTT session always ends on the module, so the MCU is always
 - **A restart of the module alone** goes unnoticed by a B2500: it keeps using
   sockets but never opens a new MQTT session, with the stock module either.
   If the MCU has not sent `AT+QMTOPEN` 45 s after `GOT_IP`, marsmod sends
-  `+QMTSTAT: 0,1` (session lost), and the MCU connects again.
+  `+QMTSTAT: 0,1` (session lost), and the MCU connects again. A B2500 V121 to
+  V124 ignores that. For those, `hame_at` keeps the last session (client id,
+  topics) in flash and goes on with it 10 s after the first hint. Any sign that
+  the MCU sets itself up (`QMTCFG`, `QMTOPEN`, a certificate deleted or
+  uploaded, `QRST`) discards it.
 - **TLS on the BK7231N.** ESPHome's `mqtt:` TLS is ESP32-only, so `hame_at`
   has a small MQTT 3.1.1 client on the SDK's mbedTLS 2.6. The README's "Known
   limits" has the cipher suites, memory and handshake times.

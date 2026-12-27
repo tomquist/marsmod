@@ -35,6 +35,7 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
 
+#include "ble_window.h"
 #include "cloud_link.h"
 #include "fc41d_emulator.h"
 #include "hame_cloud.h"
@@ -105,6 +106,9 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
   void add_on_ble_notify_callback(std::function<void(uint16_t, const std::vector<uint8_t> &)> &&cb) {
     this->notify_callbacks_.add(std::move(cb));
   }
+  /// Bluetooth always, or only for some time after a start.
+  void set_ble_always(bool always) { this->ble_window_.set_always(always); }
+  void set_ble_window(uint32_t ms) { this->ble_window_.set_length(ms); }
   /// A phone (or another client) is connected over Bluetooth.
   bool ble_session() const { return this->emulator_.ble_session(); }
 
@@ -189,6 +193,23 @@ class HameAtComponent : public Component, public uart::UARTDevice, public Fc41dB
     uint16_t advertising;  // not if the MCU stopped it
   };
   void save_ble_(bool advertising);
+  struct MqttRecord {
+    uint16_t port;
+    uint16_t keepalive;
+    uint8_t ssl_ctx;
+    uint8_t ssl;
+    uint16_t version;
+    char text[504];  // host, client id, user, password, topics
+  };
+  void save_mqtt_();
+  void load_mqtt_();
+  void update_ble_window_(uint32_t now);
+  ESPPreferenceObject mqtt_pref_;
+  uint8_t mqtt_saves_{0};
+  bool mqtt_unsaved_{false};
+  BleWindow ble_window_;
+  bool ble_closed_{false};
+  bool ble_active_{false};  // the MCU wants it advertised, also while closed
   bool ble_stopped_{false};
   uint32_t join_ms_{0};
   uint32_t credentials_hash_{0};  // the last accepted ones
@@ -247,6 +268,21 @@ class CloudSwitch : public switch_::Switch, public Component, public Parented<Ha
   void write_state(bool state) override {
     this->parent_->set_cloud_enabled(state);
     this->publish_state(state);
+  }
+};
+
+/// Off: Bluetooth only for some time after the device or the module started.
+class BluetoothSwitch : public switch_::Switch, public Component, public Parented<HameAtComponent> {
+ public:
+  void setup() override { this->write_state(this->get_initial_state_with_restore_mode().value_or(true)); }
+  float get_setup_priority() const override { return setup_priority::DATA; }
+
+ protected:
+  void write_state(bool state) override {
+    this->parent_->set_ble_always(state);
+    this->publish_state(state);
+    // Now, not within the next minute: off has to stay off after a power cut.
+    global_preferences->sync();
   }
 };
 #endif

@@ -121,7 +121,7 @@ void Fc41dEmulator::reset_state_() {
   this->mqtt_open_ = this->mqtt_conn_ = false;
   this->mqtt_topics_.clear();
   this->mqtt_session_ = MqttSession{};
-  this->http_busy_ = false;
+  this->http_busy_ = this->http_unread_ = false;
   this->http_read_wait_ = 0;
   this->mqtt_held_.clear();
   for (auto &kv : this->sockets_)
@@ -201,8 +201,13 @@ void Fc41dEmulator::wifi_tick_() {
   if (this->got_ip_ && !this->mqtt_opened_ && this->mqtt_hints_ < MQTT_HINT_MAX && quiet && idle >= MQTT_QUIET_MS &&
       this->now_ - this->ip_ms_ >= MQTT_HINT_MS * (this->mqtt_hints_ + 1u)) {
     this->mqtt_hints_++;
+    this->hint_ms_ = this->now_;
     this->engine_.send_line("+QMTSTAT: 0,1");
   }
+  // One that still does nothing (B2500 V121 to V124) keeps the session it had.
+  if (this->mqtt_saved_ != nullptr && this->got_ip_ && !this->mqtt_opened_ && this->mqtt_hints_ > 0 && quiet &&
+      idle >= MQTT_QUIET_MS && this->now_ - this->hint_ms_ >= MQTT_RESUME_MS)
+    this->mqtt_resume_();
   // The MCU never used the network after GOT_IP: it probably missed the URC.
   // Announce again, as a module does after a reconnect.
   if (this->got_ip_ && this->reannounced_ < REANNOUNCE_MAX && static_cast<int32_t>(this->net_used_ms_ - this->ip_ms_) < 0 &&
@@ -228,6 +233,17 @@ void Fc41dEmulator::ble_resume_() {
   // A phone that was connected at the restart is gone.
   if (!this->ble_session_)
     this->engine_.send_bare_line("+QBLESTAT:DISCONNECTED");
+}
+
+void Fc41dEmulator::mqtt_resume_() {
+  auto saved = std::move(this->mqtt_saved_);
+  this->mqtt_opened_ = this->mqtt_open_ = this->mqtt_conn_ = true;
+  this->net_used_();
+  this->mqtt_session_ = std::move(saved->session);
+  this->mqtt_topics_ = std::move(saved->topics);
+  this->backend_->mqtt_connected(this->mqtt_session_);
+  for (const auto &topic : this->mqtt_topics_)
+    this->backend_->mqtt_subscribed(topic);
 }
 
 void Fc41dEmulator::announce_wifi_() {
@@ -460,6 +476,7 @@ void Fc41dEmulator::register_handlers_() {
     e.discard_input();
     this->epoch_++;
     this->timers_.clear();
+    this->mqtt_saved_.reset();
     this->backend_->module_restart();
     this->later_(QRST_MS, [this]() { this->power_on(this->now_); });
   });
@@ -683,6 +700,7 @@ void Fc41dEmulator::register_handlers_() {
   // (cloud forwarding, if any, runs beside it in the backend).
   e.on("QMTCFG", [this](AtEngine &e, const AtCommand &cmd) {
     // AT+QMTCFG="<key>",<client>,<values...>
+    this->mqtt_saved_.reset();  // the MCU sets up a new session
     const std::string &key = cmd.arg(0);
     if (key == "ssl") {
       this->mqtt_session_.ssl = cmd.arg_int(2, 0) != 0;
@@ -703,6 +721,7 @@ void Fc41dEmulator::register_handlers_() {
       return;
     }
     this->mqtt_opened_ = true;
+    this->mqtt_saved_.reset();
     e.ok();
     std::string idx = cmd.arg(0, "0");
     if (!this->wifi_up_) {
@@ -733,6 +752,7 @@ void Fc41dEmulator::register_handlers_() {
     // Otherwise commands kept going to a previous session's topic (e.g. the
     // simulator's, or the one before the app gave the device a new id).
     this->mqtt_topics_.clear();
+    this->mqtt_held_.clear();
     this->mqtt_session_.client_id = cmd.arg(1);
     this->mqtt_session_.username = cmd.arg(2);
     this->mqtt_session_.password = cmd.arg(3);
@@ -875,6 +895,7 @@ void Fc41dEmulator::register_handlers_() {
     std::string kind = cmd.arg(0);
     long op = cmd.arg_int(1, 1);
     if (op == 0 || op == 2) {
+      this->mqtt_saved_.reset();
       // Certificates are set up at MCU start: the MCU rebooted (without the
       // module). Its old MQTT session is gone on its side; until it connects
       // and subscribes again, nothing may be delivered to it (a +QMTRECV in
@@ -958,6 +979,7 @@ void Fc41dEmulator::register_handlers_() {
     this->http_busy_ = true;
     this->http_since_ = this->now_;
     this->http_body_.clear();
+    this->http_unread_ = false;
     this->net_used_();
     if (!this->wifi_up_) {
       this->later_(50, [this, urc]() {
@@ -980,6 +1002,7 @@ void Fc41dEmulator::register_handlers_() {
                                      this->http_read_ = false;
                                      this->http_read_wait_ = HTTP_READ_WAIT_MS;
                                      this->http_body_ = r.body;
+                                     this->http_unread_ = r.error == 0;
                                      if (r.error != 0) {
                                        // nothing to read: the MCU goes on with its next command
                                        this->http_read_ = true;
@@ -1013,6 +1036,13 @@ void Fc41dEmulator::register_handlers_() {
     });
   });
   e.on("QHTTPREAD", [this](AtEngine &e, const AtCommand &) {
+    if (!this->http_unread_) {
+      // Stock module: a result can be read once. A B2500 V121 reads until it
+      // gets an error, and restarts the module after 20 s without one.
+      e.error();
+      return;
+    }
+    this->http_unread_ = false;
     e.send_line("CONNECT");
     e.send_raw(this->http_body_);
     e.ok();

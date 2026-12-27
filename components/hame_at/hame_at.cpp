@@ -72,6 +72,7 @@ static void mcu_uart_rx(int port, void *param) {
 #endif
 
 static constexpr uint32_t BLE_PREF_KEY = 0x48414D41;
+static constexpr uint32_t MQTT_PREF_KEY = 0x48414D42;
 
 void HameAtComponent::setup() {
   // Without a network ESPHome leaves the radio off, and with it lwIP: SNTP and the
@@ -142,6 +143,7 @@ void HameAtComponent::setup() {
   if (!this->worker_started_)
     ESP_LOGE(TAG, "Could not start the network task; cloud forwarding and HTTP are unavailable");
   this->load_certs_();
+  this->load_mqtt_();
 
 #ifdef USE_BK72XX
   // After the uart component's begin(), which registered LibreTiny's callback.
@@ -179,7 +181,16 @@ void HameAtComponent::loop() {
   }
 #endif
   this->emulator_.loop(now);
+#ifdef USE_BK72XX_BLE_SERVER
+  this->update_ble_window_(now);
+#endif
   this->service_sockets_();
+  // Once, with all its topics.
+  if (this->mqtt_unsaved_ && now - this->mcu_subscribed_ms_ >= 5000) {
+    this->mqtt_unsaved_ = false;
+    if (this->emulator_.mqtt_connected())
+      this->save_mqtt_();
+  }
 
   if (!this->worker_started_)
     return;
@@ -435,7 +446,10 @@ void HameAtComponent::ble_advertise(const std::string &name, uint16_t service,
 #ifdef USE_BK72XX_BLE_SERVER
   if (this->ble_ != nullptr) {
     ESP_LOGI(TAG, "MCU set up BLE: '%s', service 0x%04X", name.c_str(), service);
-    this->ble_->start_advertising(name);
+    this->ble_window_.start(millis());
+    if (!this->ble_closed_)
+      this->ble_->start_advertising(name);
+    this->ble_active_ = true;
     this->ble_stopped_ = false;
     this->save_ble_(true);
     return;
@@ -450,8 +464,29 @@ void HameAtComponent::ble_stop_advertising() {
     this->ble_->stop_advertising();
   // Saved only at a restart, to spare the flash.
   this->ble_stopped_ = true;
+  this->ble_active_ = false;
 #endif
 }
+
+#ifdef USE_BK72XX_BLE_SERVER
+void HameAtComponent::update_ble_window_(uint32_t now) {
+  if (this->ble_ == nullptr)
+    return;
+  const bool closed =
+      !this->ble_window_.open(now, this->ble_->is_connected(), !wifi::global_wifi_component->has_sta());
+  if (closed == this->ble_closed_)
+    return;
+  this->ble_closed_ = closed;
+  ESP_LOGI(TAG, "Bluetooth %s", closed ? "off until the next start" : "on");
+  // The MCU is not told: to it, nobody connects.
+  if (closed) {
+    this->ble_->stop_advertising();
+    this->ble_->disconnect();
+  } else if (this->ble_active_) {
+    this->ble_->start_advertising(this->emulator_.ble_name());
+  }
+}
+#endif
 
 void HameAtComponent::save_ble_(bool advertising) {
   BleSetup setup{}, saved{};
@@ -498,6 +533,67 @@ void HameAtComponent::mqtt_subscribed(const std::string &topic) {
   this->mcu_subscribed_ms_ = millis();
   if (this->worker_started_)
     this->worker_.subscribe(topic);
+  this->mqtt_unsaved_ = true;
+}
+
+void HameAtComponent::save_mqtt_() {
+  const MqttSession &s = this->emulator_.mqtt_session();
+  auto record = std::make_unique<MqttRecord>();
+  *record = {};
+  record->port = s.port;
+  record->keepalive = s.keepalive;
+  record->ssl_ctx = s.ssl_ctx;
+  record->ssl = s.ssl;
+  record->version = s.version;
+  size_t used = 0;
+  auto put = [&](const std::string &text) {
+    if (used + text.size() + 1 < sizeof(record->text))
+      memcpy(record->text + used, text.c_str(), text.size());
+    used += text.size() + 1;
+  };
+  for (const std::string *text : {&s.host, &s.client_id, &s.username, &s.password})
+    put(*text);
+  for (const auto &topic : this->emulator_.mqtt_topics())
+    put(topic);
+  if (used >= sizeof(record->text))
+    return;  // an empty text ends the list
+  auto saved = std::make_unique<MqttRecord>();
+  // Written if it changed, but not again and again for an MCU that uses a new
+  // id each time.
+  if (this->mqtt_pref_.load(saved.get()) && memcmp(saved.get(), record.get(), sizeof(MqttRecord)) == 0)
+    return;
+  if (this->mqtt_saves_ >= 5)
+    return;
+  this->mqtt_saves_++;
+  this->mqtt_pref_.save(record.get());
+  global_preferences->sync();
+}
+
+void HameAtComponent::load_mqtt_() {
+  this->mqtt_pref_ = global_preferences->make_preference<MqttRecord>(MQTT_PREF_KEY);
+  auto record = std::make_unique<MqttRecord>();
+  if (!this->mqtt_pref_.load(record.get()))
+    return;
+  record->text[sizeof(record->text) - 1] = '\0';
+  MqttSession s;
+  s.port = record->port;
+  s.keepalive = record->keepalive;
+  s.ssl_ctx = record->ssl_ctx;
+  s.ssl = record->ssl != 0;
+  s.version = record->version;
+  const char *at = record->text, *end = record->text + sizeof(record->text);
+  auto take = [&]() {
+    std::string text = at < end ? at : "";
+    at += text.size() + 1;
+    return text;
+  };
+  for (std::string *text : {&s.host, &s.client_id, &s.username, &s.password})
+    *text = take();
+  std::vector<std::string> topics;
+  for (std::string topic = take(); !topic.empty(); topic = take())
+    topics.push_back(topic);
+  if (!topics.empty())
+    this->emulator_.restore_mqtt(s, topics);
 }
 
 void HameAtComponent::mqtt_publish(const std::string &topic, const std::string &payload, bool retain) {
@@ -846,6 +942,7 @@ void HameAtComponent::ssl_cert_deleted(const std::string &kind) {
 
 void HameAtComponent::module_restart() {
   ESP_LOGI(TAG, "MCU restarted the module");
+  this->ble_window_.restart();
   if (this->worker_started_)
     this->worker_.clear_session();
 }
