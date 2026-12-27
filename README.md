@@ -512,6 +512,10 @@ keeping the battery's original identity and of a working recovery path, use
     and takes 5.7 s, nearly all of it the RSA signature (11 s without
     `fast_tls`).
 - **Battery firmware updates** are blocked unless `allow_mcu_ota: true`.
+- **B2500 firmware 121 to 124** does not notice a restart of the module alone, so
+  MQTT stays away until the battery is switched off and on, once after learning
+  and after each update (seen in marsemu). Later versions reconnect in about a
+  minute.
 - **Wi-Fi names** with a comma or a quote do not get through over Bluetooth.
   Put those in the YAML.
 
