@@ -464,23 +464,58 @@ this module, not just the B2500.
 
 ### 6.1 Installing without opening the case
 
-On the Venus D, Hame module firmware **202409** accepts any image via
-`AT+QWLANOTA=<url>` with no signature check. **202512** requires a
-`QLSECFOTA!!!` ECDSA-P384 signature (sphings79,
-`VNSD_FC41D_Update_and_SoftAP.md`).
+Two of the module's own commands write its flash; only one is signed.
 
-The B2500 MCU has `AT+QWLANOTA=%s`, and the BLE protocol has `0x24` "upload
-fc41d fw" (noone2k wiki, firmware ≥ 134). So on a unit still running 202409,
-the phone could have the MCU point the module at a LibreTiny-built `.ota.rbl`
-served on the LAN.
+- **`AT+QWLANOTA=<url>`** downloads an `.rbl` over HTTP(S) and stages it.
+  **202409** stages any image with no signature check. **202512** (the Venus
+  `A05M02_HM` build and the B2500 `A04M02_HM_BETA20251204` build) adds
+  `ql_secfota_verify_signature`: the file must carry the `QLSECFOTA!!!` magic
+  and an ECDSA-P384/SHA-384 signature over a built-in public key, or it is
+  refused (`FOTA Signature verification failed`) and nothing is staged
+  (sphings79, `VNSD_FC41D_Update_and_SoftAP.md`). Confirmed by running the real
+  202512 B2500 image in marsemu: a plain unsigned `.rbl` over `QWLANOTA` is
+  rejected with `ERROR` and not staged.
+- **`AT+QFOTA`** pushes an image over the UART in chunks, with **no signature
+  check on either build** — its `ota/init` / `ota/write` / `ota/done` handler
+  is the generic Quectel one, unchanged from 202409. It is the unsigned way
+  onto a signed module.
 
-- LibreTiny's RBL uses Beken's default AES key, which the Quectel bootloader
-  accepts; Rippleon's ESPHome OTA proves that.
-- **Everything about the B2500 side of this is unverified**: the `0x24`
-  payload, and whether the MCU passes a user URL through.
-- A failed boot means a wired recovery.
-- Never try this on a unit whose module reports 202512 or later, and don't
-  update a module's firmware while this is open.
+The BLE `0x24` "upload fc41d fw" (noone2k wiki, firmware ≥ 134) makes the MCU
+send `AT+QWLANOTA=<url>` for a phone-supplied URL — the signed path, so no help
+on 202512. **The stock B2500 MCU only ever issues `QWLANOTA`; its image has no
+`QFOTA` string.** So `QFOTA` is reachable only over a wired UART to the module,
+or from modified MCU firmware. (The stock MCU copies the phone's Wi-Fi SSID into
+`AT+QSTAAPINFODEF=` without stripping CRLF — verified in marsemu — so a BLE
+client in range can inject extra AT lines; that is enough for the text `QFOTA`
+commands, but not for the binary `ota/write` payload, which the SSID copy
+truncates at the first NUL.)
+
+**The `AT+QFOTA` sequence**, captured from the real 202512 B2500 image in
+marsemu. Requests end in `\r\n`; the answers carry no leading CRLF. The payload
+is the whole `.ota.rbl` package — the same file `QWLANOTA` downloads — written
+straight through in order, `N` = 1..3072 bytes per chunk, the last chunk the
+remainder:
+
+```
+AT+QFOTA="ota/init"        ->  OK\r\n
+AT+QFOTA="ota/write",<N>   ->  >\r\n        then send exactly N raw bytes:
+<N bytes>                  ->  \r\nOK\r\n
+   … repeat ota/write for every chunk, in order …
+AT+QFOTA="ota/done"        ->  OK\r\n+QFOTASTA:reboot\r\n   then the module reboots: \r\nready\r\n
+AT+QFOTA="ota/state"       ->  +QFOTASTA:<none|init|write|ready|reboot|timeout>
+```
+
+- On `ota/done` the module reboots and its bootloader unpacks the staged
+  package: it checks the RBL header and body CRC and AES-decrypts with Beken's
+  default key (which a LibreTiny `.ota.rbl` uses), but checks no signature.
+- The session has a watchdog: send each chunk's data promptly after the `>`, or
+  it aborts with `+QFOTASTA:timeout`.
+- Verified end to end in marsemu: streaming an unsigned 202409 `.rbl` into a
+  module running the 202512 image flips `AT+QVERSION` from
+  `…A04M02_HM_BETA20251204.bin_202512040635` to `…A04M02_HM.bin_202409090159` —
+  the unsigned image installs and boots.
+- A failed boot means a wired recovery. This is unverified on real hardware;
+  don't drive a real module's OTA without a full flash backup first.
 
 ### 6.2 Deeper access
 
