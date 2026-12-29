@@ -157,6 +157,11 @@ bool parse_number(const std::string &s, double &out) {
   return true;
 }
 
+std::string with_subversion(const std::string &version, const KvMap &msg, const char *subversion_key) {
+  const auto it = msg.find(subversion_key);
+  return it == msg.end() ? version : version + "." + it->second;
+}
+
 bool NumberField::extract(const KvMap &msg, double &out) const {
   if (this->keys.empty())
     return false;

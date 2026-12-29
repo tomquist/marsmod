@@ -301,21 +301,6 @@ sensor:
     state_class: "measurement"
     accuracy_decimals: 0
 
-  - platform: hame_device
-    hame_device_id: ${device}
-    name: "Firmware Version"
-    key: "vv"
-    accuracy_decimals: 0
-    entity_category: "diagnostic"
-
-  - platform: hame_device
-    hame_device_id: ${device}
-    name: "Firmware Subversion"
-    key: "sv"
-    accuracy_decimals: 0
-    entity_category: "diagnostic"
-    disabled_by_default: true
-
 binary_sensor:
   - platform: hame_device
     hame_device_id: ${device}
@@ -556,6 +541,13 @@ text_sensor:
       "3": "Done"
     icon: "mdi:sine-wave"
     disabled_by_default: true
+
+  - platform: hame_device
+    hame_device_id: ${device}
+    name: "Firmware Version"
+    key: "vv"
+    subversion_key: "sv"
+    entity_category: "diagnostic"
 
   - platform: hame_device
     hame_device_id: ${device}

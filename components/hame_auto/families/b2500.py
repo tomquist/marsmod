@@ -32,8 +32,8 @@ def status(d):
     d.sensor("Host Battery SoC", soc("a0"), **PERCENT)
     d.sensor("Extra 1 Battery SoC", soc("a1"), **PERCENT, disabled=True)
     d.sensor("Extra 2 Battery SoC", soc("a2"), **PERCENT, disabled=True)
-    d.sensor("Firmware Version", val("vv"), category="diagnostic")
-    d.sensor("Firmware Subversion", val("sv"), category="diagnostic", disabled=True)
+    # Text: as a number, 226.10 would be 226.1.
+    d.text_sensor("Firmware Version", val(["vv", "sv"], combine("join")), category="diagnostic")
     d.text_sensor("Device Firmware (FC)", val("fc"), category="diagnostic", disabled=True)
     d.text_sensor("Scene", val("cj", codes({"0": "Day", "1": "Night", "2": "Dusk/Dawn"})))
 

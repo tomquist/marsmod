@@ -29,7 +29,7 @@ enum Op : uint8_t {
   OP_IPV4,     // validated when set
   OP_TIME2,    // as OP_TIME, but set as "08:05"
 };
-enum Agg : uint8_t { AGG_SUM, AGG_MIN, AGG_MAX, AGG_AVERAGE, AGG_SPREAD, AGG_WRAP };
+enum Agg : uint8_t { AGG_SUM, AGG_MIN, AGG_MAX, AGG_AVERAGE, AGG_SPREAD, AGG_WRAP, AGG_JOIN };
 static constexpr uint8_t AGG_IGNORE_ZERO = 1;
 static constexpr uint8_t AGG_PARTIAL = 2;  // SUM without all keys
 static constexpr uint8_t AGG_ITEMS = 4;    // over all "a|b|c" items
@@ -480,7 +480,22 @@ bool evaluate(const Tables &t, uint16_t expr, const Message &msg, Value &out, bo
     agg += 1 + op_args(*agg);
 
   Machine m{t, {}, {}};
-  if (*agg == OP_AGG) {
+  if (*agg == OP_AGG && agg[1] == AGG_JOIN) {
+    std::string joined;
+    for (uint8_t k = 0; k < keys; k++) {
+      std::string_view raw;
+      if (!msg.find(t.pool + u16(p + 1 + k * 2), raw)) {
+        if (k == 0)
+          return false;
+        continue;
+      }
+      if (k != 0)
+        joined += '.';
+      joined.append(raw.data(), raw.size());
+    }
+    m.set_text(std::move(joined));
+    ops = agg + 1 + op_args(OP_AGG);
+  } else if (*agg == OP_AGG) {
     Combine c{agg[1], agg[2]};
     for (uint8_t k = 0; k < keys; k++) {
       std::string_view raw;

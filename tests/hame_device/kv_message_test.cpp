@@ -170,9 +170,16 @@ static void test_time() {
   EXPECT(!unpad_time("12:3:4", out));
 }
 
+static void test_subversion() {
+  const KvMap msg{{"vv", "226"}, {"sv", "10"}};
+  EXPECT_STR(with_subversion("226", msg, "sv"), "226.10");
+  EXPECT_STR(with_subversion("226", msg, "other"), "226");
+}
+
 int main() {
   test_sections_and_rules();
   test_time();
+  test_subversion();
   test_parse();
   test_template();
   test_fields();
