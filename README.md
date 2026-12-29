@@ -465,6 +465,7 @@ the app partition from the UF2, so the module's bootloader stays, and
 | `tools/fc41d_mcu_sim.py` | Plays a B2500's MCU on the module's UART. |
 | `tools/ble_spike_check.py` | Checks `examples/ble-spike.yaml` over Bluetooth: echo, timing, reconnects. |
 | `tools/b2500_ble_cmd.py` | Sends one B2500 BLE command, as the app does, and prints the replies. |
+| `tools/fc41d_ota_monitor.py` | Starts a B2500 FC41D update over BLE, serves the image, and checks the result. |
 | `tools/gen_b2500_profiles.py` | Generates `devices/b2500-v2*.yaml`. |
 | `tools/fc41d-ble-flasher.html` | A Web Bluetooth page that flashes marsmod onto a stock B2500 module over the air (experimental; see below). |
 
@@ -484,19 +485,15 @@ The BLE tools need `bleak`; the probe and the simulator need `pyserial`.
 
 This updates **only the FC41D Wi-Fi/BLE module**, not the battery MCU.
 The hardware test used one **B2500 HMA-1, MCU V226.5, stock FC41D
-`202409090159`**. A bench tool sent the BLE request and the module fetched a
-locally built `.ota.rbl` over HTTP. The ESPHome API confirmed the exact build
-after reboot. That test did **not** use the browser flasher or the prebuilt
-release image, and doesn't establish compatibility with other devices.
+`202409090159`**. We used the Python updater with a locally built `.ota.rbl`.
+The ESPHome API confirmed the exact build after reboot. This test did not
+cover the browser flasher, the prebuilt release image, or other devices.
 
 #### Prepare the module and image
 
-- Check the **FC41D firmware version**, not the MCU version. The stock
-  update from `202310231502` to `202409090159` was tested on the same unit.
-  If you're on that older release, use the app's stock module update only
-  if Marstek explicitly offers `202409090159` for your device. Verify the
-  resulting version before proceeding. Don't downgrade a newer release or
-  modify a signed package to try this.
+- Check the **FC41D firmware version** separately from the MCU version.
+  If the FC41D reports `202310231502`, see the stock update step below.
+  Do not downgrade a newer release or change a signed package to try this.
 - Put the battery and host on a trusted, isolated LAN. The tested download
   used **plain HTTP**. If the build embeds Wi-Fi credentials, use temporary
   ones. Serve only the image, never the source tree, secrets or flash dumps.
@@ -512,9 +509,55 @@ release image, and doesn't establish compatibility with other devices.
   The generic image may appear as a new device in the Marstek app. Its
   ESPHome API and OTA have no passwords; keep it on an isolated network.
 
-#### Trigger the download
+#### Install with the Python updater
 
-1. Close the Marstek app and release any other BLE client. Open
+Close the Marstek app and disconnect other BLE clients. Set `MODULE_IP` to
+the module's current Wi-Fi IPv4 address from your router's DHCP list. Allow
+that address to reach TCP port `8080` on the host. The server serves only the
+selected image and only to `MODULE_IP`.
+
+From the repository root, install the updater dependencies:
+
+```bash
+python3 -m pip install bleak aioesphomeapi
+```
+
+**Optional stock update:** Skip this step if the module reports `202409090159`.
+The hardware test started on `202310231502`. Use this step only if Marstek
+offers `202409090159` for your device. Save the [Marstek stock OTA image](https://static-eu.marstekenergy.com/uploads/ota/20250211/20250211163732a201f9183.rbl)
+as `fc41d-202409090159.rbl`. The updater checks its SHA-256 against the known
+stock image before it sends a BLE request.
+
+```bash
+python3 tools/fc41d_ota_monitor.py fc41d-202409090159.rbl \
+  --serve-to "$MODULE_IP" --trigger --timeout 360
+```
+
+Select the battery and type `UPDATE 202409090159` at the prompt. Wait for
+`Confirmed FC41D version change`. Check `MODULE_IP` again after the reboot.
+
+**Install marsmod:** Set `ble_mac` in your per-device config to the stock
+BLE address. Set `wifi_ssid`, `wifi_password`, and `ota_password` in the
+ignored `examples/secrets.yaml` for the B2500 example. Build from the
+repository root and keep `raw_firmware.bin` beside the `.ota.rbl`.
+
+```bash
+esphome compile examples/b2500-module.yaml
+python3 tools/fc41d_ota_monitor.py \
+  examples/.esphome/build/b2500-module/.pioenvs/b2500-module/image_bk7231n_app.ota.rbl \
+  --serve-to "$MODULE_IP" --marsmod --trigger --timeout 360
+```
+
+Select the battery. Type `UPDATE marsmod` only if the updater shows the
+correct model and stock FC41D `202409090159`. Wait for
+`ESPHome API confirmed the running build` (exit `0`). If the updater exits
+`2`, it sent the image but did not verify the build. Keep the module powered
+and check its current IP and API before you consider another update.
+Set `ESPHOME_API_KEY` in the environment if the API uses encryption.
+
+#### Alternative: browser flasher
+
+1. Close the Marstek app and disconnect other BLE clients. Open
    [`fc41d-ble-flasher.html`](tools/fc41d-ble-flasher.html) in desktop Chrome
    or Edge from `https://` or `http://localhost`, not `file://`. To serve the
    page locally from the repo root:
