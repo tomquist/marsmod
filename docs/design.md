@@ -464,23 +464,20 @@ this module, not just the B2500.
 
 ### 6.1 Installing without opening the case
 
-On the Venus D, Hame module firmware **202409** accepts any image via
-`AT+QWLANOTA=<url>` with no signature check. **202512** requires a
-`QLSECFOTA!!!` ECDSA-P384 signature (sphings79,
-`VNSD_FC41D_Update_and_SoftAP.md`).
+On one B2500 HMA-1 with MCU V226.5, a bench tool sent BLE command `0x24`
+and the stock FC41D requested the matching URL over HTTP. A stock update
+from `202310231502` to `202409090159` was confirmed over BLE. A second update
+installed a LibreTiny marsmod build, confirmed by its exact compilation time
+over the native ESPHome API. This didn't verify the browser flasher, Bluetooth
+after installation, battery telemetry or long-term operation.
 
-The B2500 MCU has `AT+QWLANOTA=%s`, and the BLE protocol has `0x24` "upload
-fc41d fw" (noone2k wiki, firmware ≥ 134). So on a unit still running 202409,
-the phone could have the MCU point the module at a LibreTiny-built `.ota.rbl`
-served on the LAN.
+In the stock update test, a BLE acknowledgement arrived even when the server
+rejected the module's TCP connections because the expected source IP was wrong.
+The acknowledgement is not proof that the module downloaded or flashed anything.
 
-- LibreTiny's RBL uses Beken's default AES key, which the Quectel bootloader
-  accepts; Rippleon's ESPHome OTA proves that.
-- **Everything about the B2500 side of this is unverified**: the `0x24`
-  payload, and whether the MCU passes a user URL through.
-- A failed boot means a wired recovery.
-- Never try this on a unit whose module reports 202512 or later, and don't
-  update a module's firmware while this is open.
+Newer vendor firmware can require signed updates. Do not extrapolate the
+test to other modules or firmware versions. The [OTA instructions and
+warnings](../README.md#flashing-over-the-air-experimental) are in the README.
 
 ### 6.2 Deeper access
 

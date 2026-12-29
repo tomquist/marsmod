@@ -11,9 +11,8 @@
 #     what the module answers itself (Marsrelay-style),
 #   - every status message the battery publishes fires on_mcu_publish.
 #
-# Status: untested in a real battery. Tested against the real B2500 MCU
-# firmware run in marsemu (github.com/tomquist/marsemu) and captures from a
-# stock module (docs/design.md).
+# Experimental: one HMA-1 module booted a build of this example over OTA.
+# See README.md, "On a battery", for the tested versions and recovery warnings.
 #
 # Before flashing a battery's module, back it up and copy its BLE MAC into
 # `ble_mac` (the battery derives its device id from it):
