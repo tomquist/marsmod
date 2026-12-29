@@ -465,7 +465,7 @@ the app partition from the UF2, so the module's bootloader stays, and
 | `tools/fc41d_mcu_sim.py` | Plays a B2500's MCU on the module's UART. |
 | `tools/ble_spike_check.py` | Checks `examples/ble-spike.yaml` over Bluetooth: echo, timing, reconnects. |
 | `tools/b2500_ble_cmd.py` | Sends one B2500 BLE command, as the app does, and prints the replies. |
-| `tools/fc41d_ota_monitor.py` | Starts a B2500 FC41D update over BLE, serves the image, and checks the result. |
+| `tools/fc41d_ota.py` | Starts a B2500 FC41D update over BLE, serves the image, and checks the result. |
 | `tools/gen_b2500_profiles.py` | Generates `devices/b2500-v2*.yaml`. |
 | `tools/fc41d-ble-flasher.html` | A Web Bluetooth page that flashes marsmod onto a stock B2500 module over the air (experimental; see below). |
 
@@ -529,7 +529,7 @@ as `fc41d-202409090159.rbl`. The updater checks its SHA-256 against the known
 stock image before it sends a BLE request.
 
 ```bash
-python3 tools/fc41d_ota_monitor.py fc41d-202409090159.rbl \
+python3 tools/fc41d_ota.py fc41d-202409090159.rbl \
   --serve-to "$MODULE_IP" --trigger --timeout 360
 ```
 
@@ -543,7 +543,7 @@ repository root and keep `raw_firmware.bin` beside the `.ota.rbl`.
 
 ```bash
 esphome compile examples/b2500-module.yaml
-python3 tools/fc41d_ota_monitor.py \
+python3 tools/fc41d_ota.py \
   examples/.esphome/build/b2500-module/.pioenvs/b2500-module/image_bk7231n_app.ota.rbl \
   --serve-to "$MODULE_IP" --marsmod --trigger --timeout 360
 ```

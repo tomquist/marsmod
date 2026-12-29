@@ -2,11 +2,11 @@
 """Monitor or start an FC41D update on a bench LAN.
 
     pip install bleak aioesphomeapi
-    python tools/fc41d_ota_monitor.py module.rbl
-    python tools/fc41d_ota_monitor.py module.rbl --serve-to MODULE_IP
-    python tools/fc41d_ota_monitor.py module.rbl --serve-to MODULE_IP --trigger
-    python tools/fc41d_ota_monitor.py image_bk7231n_app.ota.rbl --serve-to MODULE_IP --marsmod
-    python tools/fc41d_ota_monitor.py image_bk7231n_app.ota.rbl --serve-to MODULE_IP --marsmod --trigger
+    python tools/fc41d_ota.py module.rbl
+    python tools/fc41d_ota.py module.rbl --serve-to MODULE_IP
+    python tools/fc41d_ota.py module.rbl --serve-to MODULE_IP --trigger
+    python tools/fc41d_ota.py image_bk7231n_app.ota.rbl --serve-to MODULE_IP --marsmod
+    python tools/fc41d_ota.py image_bk7231n_app.ota.rbl --serve-to MODULE_IP --marsmod --trigger
 
 --marsmod serves a LibreTiny OTA package. After transfer it checks the module's
 ESPHome API on port 6053 against the compilation time in the matching sibling
