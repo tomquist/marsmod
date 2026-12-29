@@ -191,6 +191,17 @@ def test_b2500_status(device):
     assert float(e["switch/Surplus Feed-in"]) == 0
 
 
+@pytest.mark.parametrize("device_type", ["HMA-1", "HMB-1"])
+@pytest.mark.parametrize("reported,shown", [("vv=226,sv=5", "226.5"), ("vv=212,sv=10", "212.10"), ("vv=226", "226")])
+def test_b2500_firmware_version_includes_the_subversion(device, device_type, reported, shown):
+    status = V2.format(vv=226).replace("vv=226,sv=3", reported)
+    if device_type == "HMB-1":
+        status = status.replace("cd=0", "cd=1")
+    e = device(device_type).feed(status)["entities"]
+    assert e["text_sensor/Firmware Version"] == shown
+    assert not {"sensor/Firmware Version", "sensor/Firmware Subversion"} & set(e)
+
+
 def test_b2500_schedule_sends_every_reported_period(device):
     d = device("HMA-1")
     d.feed(V2.format(vv=226))

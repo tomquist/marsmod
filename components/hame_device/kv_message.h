@@ -47,6 +47,9 @@ bool pad_time(const std::string &in, std::string &out);
 /// "08:05" -> "8:5" (display to device command); false if not a valid time.
 bool unpad_time(const std::string &in, std::string &out);
 
+/// "226" -> "226.5" with the value of `subversion_key`; unchanged without it.
+std::string with_subversion(const std::string &version, const KvMap &msg, const char *subversion_key);
+
 /// How an entity reads a number out of a message.
 struct NumberField {
   /// How several keys combine. SUM needs every key; the others use the keys

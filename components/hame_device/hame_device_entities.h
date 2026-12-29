@@ -130,6 +130,8 @@ class HameDeviceTextSensor : public text_sensor::TextSensor, public HameDeviceLi
   void set_default(const char *d) { this->default_ = d; }
   /// Show "H:M" values as "HH:MM".
   void set_time(bool t) { this->time_ = t; }
+  /// Show the value of `k` after a dot: firmware "226.5".
+  void set_subversion_key(const char *k) { this->subversion_key_ = k; }
   void on_message(const KvMap &msg) override {
     auto it = msg.find(this->key_);
     if (it == msg.end())
@@ -147,6 +149,8 @@ class HameDeviceTextSensor : public text_sensor::TextSensor, public HameDeviceLi
       std::string padded;
       if (this->time_ && pad_time(it->second, padded)) {
         out = padded;
+      } else if (this->subversion_key_ != nullptr) {
+        out = with_subversion(it->second, msg, this->subversion_key_);
       } else if (this->default_ != nullptr) {
         out = this->default_;
       } else {
@@ -163,6 +167,7 @@ class HameDeviceTextSensor : public text_sensor::TextSensor, public HameDeviceLi
   const char *key_{""};
   std::vector<std::pair<const char *, const char *>> map_;
   const char *default_{nullptr};
+  const char *subversion_key_{nullptr};
   bool time_{false};
   bool published_{false};
 };

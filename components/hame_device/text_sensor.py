@@ -9,6 +9,7 @@ DEPENDENCIES = ["hame_device"]
 CONF_MAP = "map"
 CONF_DEFAULT = "default"
 CONF_TIME = "time"
+CONF_SUBVERSION_KEY = "subversion_key"
 
 HameDeviceTextSensor = hame_device_ns.class_("HameDeviceTextSensor", text_sensor.TextSensor)
 
@@ -24,6 +25,9 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_DEFAULT): cv.string,
             # Show "H:M" as "HH:MM".
             cv.Optional(CONF_TIME, default=False): cv.boolean,
+            # Show "<key>.<subversion_key>", e.g. firmware 226.5; just the
+            # first while the device does not report the second.
+            cv.Optional(CONF_SUBVERSION_KEY): cv.string_strict,
         }
     )
 )
@@ -38,4 +42,6 @@ async def to_code(config):
         cg.add(var.set_default(config[CONF_DEFAULT]))
     if config[CONF_TIME]:
         cg.add(var.set_time(True))
+    if CONF_SUBVERSION_KEY in config:
+        cg.add(var.set_subversion_key(config[CONF_SUBVERSION_KEY]))
     await register_listener(var, config)

@@ -114,10 +114,6 @@ def main():
         power("Micro Inverter Power", "m3", **CT),
         power("Rated Output Power", "lmo"),
         power("Rated Input Power", "lmi"),
-        entity("sensor", "Firmware Version", {"key": "vv", "accuracy_decimals": 0,
-               "entity_category": "diagnostic"}),
-        entity("sensor", "Firmware Subversion", {"key": "sv", "accuracy_decimals": 0,
-               "entity_category": "diagnostic", "disabled_by_default": True}),
     ]
 
     binary = []
@@ -162,6 +158,9 @@ def main():
         entity("text_sensor", "Phase Detection", {"key": "seq_s", "message": "ct_diagnosis",
                "map": {"0": "Idle", "1": "Detecting", "2": "Failed", "3": "Done"},
                "icon": "mdi:sine-wave", "disabled_by_default": True}),
+        # Text: as a number, 226.10 would be 226.1.
+        entity("text_sensor", "Firmware Version", {"key": "vv", "subversion_key": "sv",
+               "entity_category": "diagnostic"}),
         entity("text_sensor", "Device Firmware (FC)", {"key": "fc", "entity_category": "diagnostic",
                "disabled_by_default": True}),
     ]

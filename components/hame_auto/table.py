@@ -109,13 +109,14 @@ MAC_LOWER = Op(17, (32,), "b")
 IPV4 = Op(18)
 TIME_PADDED = Op(19)  # as TIME, but set as "08:05"
 
-_AGG = {"sum": 0, "min": 1, "max": 2, "average": 3, "spread": 4, "wrap": 5}
+_AGG = {"sum": 0, "min": 1, "max": 2, "average": 3, "spread": 4, "wrap": 5, "join": 6}
 
 
 def combine(how, ignore_zero=False, partial=False, items=False):
     """Combine several keys: "sum" (needs all, unless `partial`), "min",
     "max", "average", "spread". Ops before it run on each value, those after
-    on the result. "wrap" is for the HMI's energy (inverter.py). `items`: over every part of "a|b|c"."""
+    on the result. "join": the raw values as text, "226.5" (needs the first
+    key; no ops before it). "wrap" is for the HMI's energy (inverter.py). `items`: over every part of "a|b|c"."""
     return Op(15, (_AGG[how], ignore_zero | partial << 1 | items << 2), "bb")
 
 
