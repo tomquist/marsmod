@@ -9,18 +9,20 @@ module then answers the MCU like the stock firmware, and the device shows up
 in Home Assistant directly. You don't need an ESP32, a broker or a cloud
 account.
 
-**Status: experimental.** The firmware has been tested on the FC41D-TE-B eval
-kit, against a battery simulator, and against the devices' real MCU firmware
-run in [marsemu](https://github.com/tomquist/marsemu). It has not been tested
-inside a real battery yet. One image is for all devices with an FC41D: it
-detects which one it is in.
+**Status: experimental.** Tested on the FC41D-TE-B eval kit, against a battery
+simulator, and against the devices' real MCU firmware in
+[marsemu](https://github.com/tomquist/marsemu). One physical B2500 (HMA-1)
+[booted marsmod after an OTA install](#flashing-over-the-air-experimental)
+and answered the ESPHome API. This did not verify Bluetooth, battery telemetry
+or long-term operation. One image is for all devices with an FC41D: it detects
+which one it is in.
 
 > [!WARNING]
 > marsmod is an independent project, not affiliated with or endorsed by
-> Marstek, Hame, Quectel or Beken. Replacing the module's firmware means
-> opening the battery, which likely voids its warranty, and its board sits on
-> a ~51 V battery pack. Back up the stock module first. You do all of this at
-> your own risk. See [Safety and legal](docs/design.md#8-safety-and-legal).
+> Marstek, Hame, Quectel or Beken. Wired flashing or recovery may require
+> opening the battery, which likely voids its warranty. The board sits on a
+> ~51 V battery pack. Back up the stock module first. See
+> [Safety and legal](docs/design.md#8-safety-and-legal).
 
 ## What it does
 
@@ -470,34 +472,97 @@ The BLE tools need `bleak`; the probe and the simulator need `pyserial`.
 
 ## On a battery
 
-Not yet. The open steps:
-
-1. Capture the stock module's UART traffic in a battery to confirm the
-   response formats.
-2. Find a safe way to reach the module.
-3. Read the stock module's BLE MAC into `ble_mac`.
-
-`docs/design.md` has what is known so far and the open questions.
-
 ### Flashing over the air (experimental)
 
-The stock module accepts an FC41D firmware URL over Bluetooth (B2500 command
-`0x24`) and then downloads and reflashes itself — no UART, no opening the
-case. `tools/fc41d-ble-flasher.html` is a Web Bluetooth page that drives it:
-open it in Chrome or Edge (from `https://` or `http://localhost`), connect to
-the battery, and send the firmware URL.
+> [!WARNING]
+> **An OTA failure can brick the FC41D and take the battery's Wi-Fi and
+> Bluetooth offline.** This is not a vendor-supported marsmod install method.
+> Do not start without a verified stock flash backup **from this exact
+> module** and a [wired UART recovery plan](docs/design.md#8-safety-and-legal).
+> Keep the battery powered during the download, flash and reboot. A timeout
+> or Bluetooth disconnect doesn't tell you whether flashing has stopped.
 
-The URL it points at is `examples/marsmod.yaml` — a single prebuilt
-image that needs no per-unit settings: it takes a stable identity from the
-chip (so the battery shows up in the Marstek app as a new device to add once)
-and gets its Wi-Fi over Bluetooth, from the same page or the app. It's published with
-each release, and the flasher is prefilled with that URL.
+This updates **only the FC41D Wi-Fi/BLE module**, not the battery MCU.
+The hardware test used one **B2500 HMA-1, MCU V226.5, stock FC41D
+`202409090159`**. A bench tool sent the BLE request and the module fetched a
+locally built `.ota.rbl` over HTTP. The ESPHome API confirmed the exact build
+after reboot. That test did **not** use the browser flasher or the prebuilt
+release image, and doesn't establish compatibility with other devices.
 
-This is **unproven and can brick the module** (recovery then needs a wired
-connection inside the battery), and only works while the module runs stock
-firmware 202409, which flashes unsigned images. For the best chance of
-keeping the battery's original identity and of a working recovery path, use
-`marsmod-module.yaml` with the stock BLE MAC and a backup instead.
+#### Prepare the module and image
+
+- Check the **FC41D firmware version**, not the MCU version. The stock
+  update from `202310231502` to `202409090159` was tested on the same unit.
+  If you're on that older release, use the app's stock module update only
+  if Marstek explicitly offers `202409090159` for your device. Verify the
+  resulting version before proceeding. Don't downgrade a newer release or
+  modify a signed package to try this.
+- Put the battery and host on a trusted, isolated LAN. The tested download
+  used **plain HTTP**. If the build embeds Wi-Fi credentials, use temporary
+  ones. Serve only the image, never the source tree, secrets or flash dumps.
+- To keep the battery's identity, build a per-device image using its original
+  **BLE MAC, not the Wi-Fi MAC**. See `examples/marsmod-module.yaml`, or
+  `examples/b2500-module.yaml` for the B2500 YAML profile used in the test.
+  On the tested HMA-1, the device-info response to BLE command `0x04`
+  (payload `01`) includes the BLE address in `mac=`. Use the build's
+  `.ota.rbl`, not `firmware.uf2` or an MCU image.
+- If a [release](https://github.com/tomquist/marsmod/releases) includes
+  `marsmod.ota.rbl`, you can use that generic image. Otherwise, build your
+  own image. For a generic build, run `esphome compile examples/marsmod.yaml`.
+  The generic image may appear as a new device in the Marstek app. Its
+  ESPHome API and OTA have no passwords; keep it on an isolated network.
+
+#### Trigger the download
+
+1. Close the Marstek app and release any other BLE client. Open
+   [`fc41d-ble-flasher.html`](tools/fc41d-ble-flasher.html) in desktop Chrome
+   or Edge from `https://` or `http://localhost`, not `file://`. To serve the
+   page locally from the repo root:
+
+   ```bash
+   python3 -m http.server 8000 --bind 127.0.0.1 --directory tools
+   ```
+
+   Open `http://localhost:8000/fc41d-ble-flasher.html`. Select **Connect to
+   battery**, then **Read module info**, and check that it's the intended
+   battery on stock FC41D `202409090159`.
+2. The firmware URL must be reachable **from the battery**, not just the
+   browser. The prefilled release URL needs a published asset and HTTPS
+   redirect support. To serve a local image, copy only the `.ota.rbl` into
+   a dedicated directory and use your host's LAN address in place of
+   `HOST_LAN_IP`:
+
+   ```bash
+   python3 -m http.server 8080 --bind HOST_LAN_IP --directory /path/to/ota-image-only
+   ```
+
+   On the tested unit the stock updater used the form
+   `http://HOST_LAN_IP/image.ota.rbl,8080` for port `8080`. Use your file name
+   in place of `image.ota.rbl` and allow the module's Wi-Fi address through
+   the firewall to that port.
+3. Check the URL and image, acknowledge the risk, then select **Flash FC41D**
+   once. Keep the server running and the module powered. If the HTTP server
+   sees no request, check the router's DHCP list, the server's listen address
+   and the firewall before trying again. In the hardware test, the MCU
+   accepted the request even when the server was configured for the wrong
+   client IP.
+
+#### Verify the installation
+
+**A BLE acknowledgement or a complete HTTP response is not proof of
+installation.** Wait for the module to come back on Wi-Fi. Connect to its
+native ESPHome API on TCP `6053`. For a custom build, check that the running
+build's compilation time matches the image you served. A BLE version of
+`202409090159` cannot distinguish stock from marsmod.
+
+If the module doesn't appear in Home Assistant, check the router for its
+current IP and add the **ESPHome** integration manually. MQTT isn't needed.
+If you used the generic image and it needs Wi-Fi provisioning, reconnect over
+BLE and use **Set up Wi-Fi** in the flasher or the Marstek app. Check battery
+readings and Bluetooth separately before relying on them.
+
+Once marsmod is running, use **normal ESPHome OTA** for subsequent builds.
+marsmod refuses the stock FC41D update command.
 
 ## Known limits
 
